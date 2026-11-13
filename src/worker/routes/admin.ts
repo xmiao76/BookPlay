@@ -1,0 +1,216 @@
+/** Admin routes: add and manage books, manage who may sign in, see usage. */
+import { Hono } from "hono";
+import type { AllowlistEntry, UpdateBookRequest, UsageReport, UsageRow } from "../../shared/types";
+import { requireAdmin } from "../auth/session";
+import { getAdminBook, listAdminBooks } from "../db/queries";
+import type { AppEnv, Bindings } from "../env";
+import type { IngestParams } from "../ingest/workflow";
+import { badRequest, notFound, readJson } from "../lib/http";
+import { newId, now, parseEmailList } from "../lib/util";
+
+const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export const adminRoutes = new Hono<AppEnv>();
+adminRoutes.use("*", requireAdmin);
+
+/** Decodes an uploaded text file: UTF-8 first, then UTF-16, GB18030 (Chinese) and Windows-1252. */
+export function decodeText(buffer: ArrayBuffer): string {
+	const bytes = new Uint8Array(buffer);
+	if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(buffer);
+	if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(buffer);
+	try {
+		return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(buffer);
+	} catch {
+		// Not UTF-8: fall through to legacy encodings.
+	}
+	try {
+		const text = new TextDecoder("gb18030").decode(buffer);
+		const sample = text.slice(0, 5000);
+		const cjk = (sample.match(/\p{Script=Han}/gu) ?? []).length;
+		if (sample.length > 0 && cjk / sample.length > 0.2) return text;
+	} catch {
+		// Encoding not available in this runtime.
+	}
+	try {
+		return new TextDecoder("windows-1252").decode(buffer);
+	} catch {
+		return new TextDecoder("utf-8").decode(buffer);
+	}
+}
+
+/** "alice_in_wonderland.txt" -> "Alice In Wonderland" */
+function titleFromFilename(filename: string): string {
+	const base = filename.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+	return base.replace(/\b\p{L}/gu, (letter) => letter.toUpperCase()) || "Untitled book";
+}
+
+async function startIngest(env: Bindings, bookId: string, attempt: number): Promise<void> {
+	await env.INGEST.create({ id: `${bookId}-${attempt}`, params: { bookId } satisfies IngestParams });
+}
+
+async function stopIngest(env: Bindings, bookId: string, attempt: number): Promise<void> {
+	try {
+		const instance = await env.INGEST.get(`${bookId}-${attempt}`);
+		await instance.terminate();
+	} catch {
+		// Already finished, or never started.
+	}
+}
+
+// ------------------------------------------------------------------- books
+adminRoutes.get("/books", async (c) => c.json({ books: await listAdminBooks(c.env, c.var.user.id) }));
+
+adminRoutes.post("/books", async (c) => {
+	const form = await c.req.parseBody();
+	const file = form.file;
+	const pasted = typeof form.text === "string" ? form.text : "";
+	const titleInput = typeof form.title === "string" ? form.title.trim() : "";
+	const authorInput = typeof form.author === "string" ? form.author.trim() : "";
+
+	let text: string;
+	let filename = "";
+	if (file instanceof File && file.size > 0) {
+		if (file.size > MAX_UPLOAD_BYTES) throw badRequest("That file is larger than 8 MB.");
+		filename = file.name;
+		if (!/\.(txt|text|md)$/i.test(filename) && file.type && !file.type.startsWith("text/")) {
+			throw badRequest("Upload a plain-text (.txt) file.");
+		}
+		text = decodeText(await file.arrayBuffer());
+	} else if (pasted.trim()) {
+		if (pasted.length > MAX_UPLOAD_BYTES) throw badRequest("That text is larger than 8 MB.");
+		text = pasted;
+	} else {
+		throw badRequest("Choose a .txt file or paste the book's text.");
+	}
+	if (text.trim().split(/\s+/).length < 200 && text.trim().length < 1500) {
+		throw badRequest("That text is too short to make a playable book.");
+	}
+
+	const bookId = newId();
+	const sourceKey = `books/${bookId}/source.txt`;
+	const title = titleInput || (filename ? titleFromFilename(filename) : "Untitled book");
+	const timestamp = now();
+
+	await c.env.BUCKET.put(sourceKey, text, { httpMetadata: { contentType: "text/plain; charset=utf-8" } });
+	await c.env.DB.prepare(
+		`INSERT INTO books (id, title, author, title_locked, author_locked, status, stage, progress, source_key, created_by, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, 'queued', 'Waiting to start', 0, ?, ?, ?, ?)`,
+	)
+		// A typed title or author is locked: processing fills in only what was left blank.
+		.bind(bookId, title, authorInput || null, titleInput ? 1 : 0, authorInput ? 1 : 0, sourceKey, c.var.user.id, timestamp, timestamp)
+		.run();
+	await startIngest(c.env, bookId, 0);
+
+	return c.json({ book: await getAdminBook(c.env, bookId, c.var.user.id) });
+});
+
+adminRoutes.post("/books/:id/retry", async (c) => {
+	const bookId = c.req.param("id");
+	const row = await c.env.DB.prepare(`SELECT attempt FROM books WHERE id = ?`).bind(bookId).first<{ attempt: number }>();
+	if (!row) throw notFound("That book no longer exists.");
+
+	await stopIngest(c.env, bookId, row.attempt);
+	const attempt = row.attempt + 1;
+	await c.env.DB.prepare(
+		`UPDATE books SET status = 'queued', stage = 'Waiting to start', progress = 0, error = NULL, attempt = ?, updated_at = ? WHERE id = ?`,
+	)
+		.bind(attempt, now(), bookId)
+		.run();
+	await startIngest(c.env, bookId, attempt);
+	return c.json({ book: await getAdminBook(c.env, bookId, c.var.user.id) });
+});
+
+adminRoutes.patch("/books/:id", async (c) => {
+	const bookId = c.req.param("id");
+	const body = await readJson<UpdateBookRequest>(c.req.raw);
+	const sets: string[] = [];
+	const values: (string | null)[] = [];
+	const text = (value: string | null | undefined, max: number) => (value == null ? null : value.trim().slice(0, max) || null);
+
+	if (body.title !== undefined) {
+		const title = text(body.title, 200);
+		if (!title) throw badRequest("A book needs a title.");
+		sets.push("title = ?", "title_locked = 1");
+		values.push(title);
+	}
+	const optional: [column: string, value: string | null | undefined, max: number][] = [
+		["author", body.author, 200],
+		["description", body.description, 600],
+		["published_year", body.publishedYear, 20],
+	];
+	for (const [column, value, max] of optional) {
+		if (value === undefined) continue;
+		sets.push(`${column} = ?`);
+		values.push(text(value, max));
+		// An author set by hand stays put if the book is processed again.
+		if (column === "author") sets.push("author_locked = 1");
+	}
+	if (sets.length === 0) throw badRequest("Nothing to change.");
+
+	const result = await c.env.DB.prepare(`UPDATE books SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`)
+		.bind(...values, now(), bookId)
+		.run();
+	if (!result.meta.changes) throw notFound("That book no longer exists.");
+	return c.json({ book: await getAdminBook(c.env, bookId, c.var.user.id) });
+});
+
+adminRoutes.delete("/books/:id", async (c) => {
+	const bookId = c.req.param("id");
+	const row = await c.env.DB.prepare(`SELECT attempt, source_key FROM books WHERE id = ?`)
+		.bind(bookId)
+		.first<{ attempt: number; source_key: string }>();
+	if (!row) return c.json({ ok: true });
+
+	await stopIngest(c.env, bookId, row.attempt);
+	// Parts, characters, playthroughs and their messages go with it (ON DELETE CASCADE).
+	await c.env.DB.prepare(`DELETE FROM books WHERE id = ?`).bind(bookId).run();
+	await c.env.BUCKET.delete(row.source_key);
+	return c.json({ ok: true });
+});
+
+// --------------------------------------------------------------- allowlist
+adminRoutes.get("/allowlist", async (c) => {
+	const { results } = await c.env.DB.prepare(`SELECT email, added_by, created_at FROM allowed_emails ORDER BY email`).all<{
+		email: string;
+		added_by: string | null;
+		created_at: number;
+	}>();
+	const entries: AllowlistEntry[] = results.map((row) => ({ email: row.email, addedBy: row.added_by, createdAt: row.created_at }));
+	return c.json({ entries, admins: parseEmailList(c.env.ADMIN_EMAILS) });
+});
+
+adminRoutes.post("/allowlist", async (c) => {
+	const body = await readJson<{ email?: string }>(c.req.raw);
+	const email = (body.email ?? "").trim().toLowerCase();
+	if (!EMAIL.test(email)) throw badRequest("Enter a valid email address.");
+	const entry: AllowlistEntry = { email, addedBy: c.var.user.email, createdAt: now() };
+	await c.env.DB.prepare(`INSERT OR IGNORE INTO allowed_emails (email, added_by, created_at) VALUES (?, ?, ?)`)
+		.bind(entry.email, entry.addedBy, entry.createdAt)
+		.run();
+	return c.json({ entry });
+});
+
+adminRoutes.delete("/allowlist/:email", async (c) => {
+	const email = decodeURIComponent(c.req.param("email")).trim().toLowerCase();
+	// Removing access also signs the person out everywhere.
+	await c.env.DB.batch([
+		c.env.DB.prepare(`DELETE FROM allowed_emails WHERE email = ?`).bind(email),
+		c.env.DB.prepare(`DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE email = ?)`).bind(email),
+	]);
+	return c.json({ ok: true });
+});
+
+// ------------------------------------------------------------------- usage
+adminRoutes.get("/usage", async (c) => {
+	const since = now() - 30 * 24 * 60 * 60 * 1000;
+	const { results } = await c.env.DB.prepare(
+		`SELECT kind, model, COUNT(*) AS calls, SUM(prompt_tokens) AS promptTokens,
+		        SUM(cached_tokens) AS cachedTokens, SUM(completion_tokens) AS completionTokens
+		 FROM usage_log WHERE created_at >= ? GROUP BY kind, model ORDER BY kind, model`,
+	)
+		.bind(since)
+		.all<UsageRow>();
+	const report: UsageReport = { rows: results };
+	return c.json(report);
+});

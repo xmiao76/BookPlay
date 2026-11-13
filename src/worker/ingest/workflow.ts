@@ -1,0 +1,341 @@
+/**
+ * Background job that turns an uploaded text file into a playable book.
+ *
+ *   split  ->  one analysis call per part (4 at a time)  ->  cast  ->  story bible  ->  ready
+ *
+ * Workflow rules followed here: the instance only receives the book id, every
+ * step writes its own output to D1 and returns something tiny (step results are
+ * capped at 1 MiB), and step names are deterministic so a restart resumes
+ * instead of repeating finished work.
+ */
+import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
+import { NonRetryableError } from "cloudflare:workflows";
+import type { Bindings } from "../env";
+import { chatJson, LlmError, logUsage } from "../llm/deepseek";
+import { parseJson, truncate } from "../lib/util";
+import type { Beat } from "../story/types";
+import { asText, buildCast, cleanPartCharacters, firstAppearance, linkBeats, NameIndex, type PartCharacterNote } from "./cast";
+import { normalizeBook } from "./normalize";
+import { biblePrompt, castPrompt, partPrompt, type BookBible, type PartAnalysis, type RawBeat, type RawCastEntry } from "./prompts";
+import { splitIntoParts } from "./split";
+
+export interface IngestParams {
+	bookId: string;
+}
+
+const STEP = {
+	retries: { limit: 3, delay: "15 seconds", backoff: "exponential" },
+	timeout: "10 minutes",
+} as const;
+
+const MAP_CONCURRENCY = 4;
+
+/** Re-throws model errors that will never succeed (bad key, bad request) as non-retryable. */
+function rethrow(error: unknown): never {
+	if (error instanceof LlmError && !error.retryable) throw new NonRetryableError(error.message);
+	throw error;
+}
+
+export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParams> {
+	async run(event: Readonly<WorkflowEvent<IngestParams>>, step: WorkflowStep): Promise<void> {
+		const { bookId } = event.payload;
+		const db = this.env.DB;
+
+		try {
+			const { partCount } = await step.do("split", STEP, () => this.split(bookId));
+
+			for (let start = 0; start < partCount; start += MAP_CONCURRENCY) {
+				const window = Array.from({ length: Math.min(MAP_CONCURRENCY, partCount - start) }, (_, i) => start + i);
+				await Promise.all(window.map((idx) => step.do(`part-${idx}`, STEP, () => this.analysePart(bookId, idx))));
+			}
+
+			await step.do("cast", STEP, () => this.buildCast(bookId));
+			await step.do("bible", STEP, () => this.writeBible(bookId));
+			await step.do("finalize", STEP, () => this.finalize(bookId));
+		} catch (error) {
+			// The engine prefixes messages with the error class ("NonRetryableError: ..."); admins only need the rest.
+			const raw = error instanceof Error ? error.message : String(error);
+			const message = truncate(raw.replace(/^(?:\w*Error:\s*)+/, ""), 500);
+			await step.do("mark-failed", async () => {
+				await db
+					.prepare(`UPDATE books SET status = 'failed', error = ?, stage = NULL, updated_at = ? WHERE id = ?`)
+					.bind(message, Date.now(), bookId)
+					.run();
+				return { failed: true };
+			});
+			throw error;
+		}
+	}
+
+	// ------------------------------------------------------------------ split
+	private async split(bookId: string): Promise<{ partCount: number }> {
+		const db = this.env.DB;
+		const book = await db
+			.prepare(`SELECT source_key, title_locked, author_locked FROM books WHERE id = ?`)
+			.bind(bookId)
+			.first<{ source_key: string; title_locked: number; author_locked: number }>();
+		if (!book) throw new NonRetryableError("The book no longer exists.");
+		// A title or author the admin typed is never replaced by what the file says.
+		const titleLocked = !!book.title_locked;
+		const authorLocked = !!book.author_locked;
+
+		const object = await this.env.BUCKET.get(book.source_key);
+		if (!object) throw new NonRetryableError("The uploaded text file is missing from storage.");
+		const normalized = normalizeBook(await object.text());
+		const parts = splitIntoParts(normalized.paragraphs);
+		if (parts.length === 0) throw new NonRetryableError("The file contains no readable text.");
+
+		// Start clean so a retry never mixes old and new parts.
+		await db.batch([
+			db.prepare(`DELETE FROM book_parts WHERE book_id = ?`).bind(bookId),
+			db.prepare(`DELETE FROM characters WHERE book_id = ?`).bind(bookId),
+		]);
+		for (let i = 0; i < parts.length; i += 8) {
+			await db.batch(
+				parts.slice(i, i + 8).map((part) =>
+					db
+						.prepare(`INSERT INTO book_parts (book_id, idx, title, text, word_count) VALUES (?, ?, ?, ?, ?)`)
+						.bind(bookId, part.idx, part.title, part.text, part.wordCount),
+				),
+			);
+		}
+
+		await db
+			.prepare(
+				`UPDATE books SET status = 'processing', stage = ?, progress = 5, error = NULL, language = ?,
+				   word_count = ?, part_count = ?,
+				   title = CASE WHEN ?5 = 0 AND ?6 IS NOT NULL THEN ?6 ELSE title END,
+				   author = CASE WHEN ?7 = 0 AND ?8 IS NOT NULL THEN ?8 ELSE author END,
+				   updated_at = ?9
+				 WHERE id = ?10`,
+			)
+			.bind(
+				`Reading the book (0 of ${parts.length} parts)`,
+				normalized.language,
+				normalized.wordCount,
+				parts.length,
+				titleLocked ? 1 : 0,
+				normalized.title,
+				authorLocked ? 1 : 0,
+				normalized.author,
+				Date.now(),
+				bookId,
+			)
+			.run();
+
+		return { partCount: parts.length };
+	}
+
+	// ---------------------------------------------------------------- per part
+	private async analysePart(bookId: string, idx: number): Promise<{ beats: number }> {
+		const db = this.env.DB;
+		const row = await db
+			.prepare(
+				`SELECT p.title AS part_title, p.text, b.title, b.author, b.part_count
+				 FROM book_parts p JOIN books b ON b.id = p.book_id WHERE p.book_id = ? AND p.idx = ?`,
+			)
+			.bind(bookId, idx)
+			.first<{ part_title: string | null; text: string; title: string; author: string | null; part_count: number }>();
+		if (!row) throw new NonRetryableError(`Part ${idx} is missing.`);
+
+		const model = this.env.MODEL_INGEST;
+		const { data, usage } = await chatJson<PartAnalysis>(this.env, {
+			model,
+			maxTokens: 6000,
+			temperature: 0.2,
+			messages: partPrompt({
+				title: row.title,
+				author: row.author,
+				partNumber: idx + 1,
+				partCount: row.part_count,
+				partTitle: row.part_title,
+				text: row.text,
+			}),
+		}).catch(rethrow);
+		await logUsage(this.env, { kind: "ingest-part", model, usage, bookId });
+
+		const summary = asText(data.summary);
+		if (!summary) throw new Error(`The analysis of part ${idx + 1} came back without a summary.`);
+		const beats: RawBeat[] = Array.isArray(data.beats) ? data.beats : [];
+		const characters = cleanPartCharacters(data.characters);
+
+		await db
+			.prepare(`UPDATE book_parts SET summary = ?, beats_json = ?, characters_json = ? WHERE book_id = ? AND idx = ?`)
+			.bind(summary, JSON.stringify(beats), JSON.stringify(characters), bookId, idx)
+			.run();
+
+		// Progress is derived from what is stored, so parallel steps cannot race each other.
+		await db
+			.prepare(
+				`UPDATE books SET
+				   progress = 5 + CAST(70.0 * (SELECT COUNT(*) FROM book_parts WHERE book_id = ?1 AND summary IS NOT NULL) / MAX(part_count, 1) AS INTEGER),
+				   stage = 'Reading the book (' || (SELECT COUNT(*) FROM book_parts WHERE book_id = ?1 AND summary IS NOT NULL) || ' of ' || part_count || ' parts)',
+				   updated_at = ?2
+				 WHERE id = ?1`,
+			)
+			.bind(bookId, Date.now())
+			.run();
+
+		return { beats: beats.length };
+	}
+
+	// -------------------------------------------------------------------- cast
+	private async buildCast(bookId: string): Promise<{ characters: number; beats: number }> {
+		const db = this.env.DB;
+		await db
+			.prepare(`UPDATE books SET stage = 'Assembling the cast', progress = 78, updated_at = ? WHERE id = ?`)
+			.bind(Date.now(), bookId)
+			.run();
+
+		const book = await db.prepare(`SELECT title, author FROM books WHERE id = ?`).bind(bookId).first<{ title: string; author: string | null }>();
+		if (!book) throw new NonRetryableError("The book no longer exists.");
+		const { results: parts } = await db
+			.prepare(`SELECT idx, title, summary, beats_json, characters_json FROM book_parts WHERE book_id = ? ORDER BY idx`)
+			.bind(bookId)
+			.all<{ idx: number; title: string | null; summary: string | null; beats_json: string | null; characters_json: string | null }>();
+
+		const notes = parts.map((part) => parseJson<PartCharacterNote[]>(part.characters_json, []));
+		const model = this.env.MODEL_INGEST;
+		const { data, usage } = await chatJson<{ characters?: RawCastEntry[] }>(this.env, {
+			model,
+			maxTokens: 16000,
+			temperature: 0.2,
+			messages: castPrompt({
+				title: book.title,
+				author: book.author,
+				parts: parts.map((part, i) => ({ title: part.title, summary: part.summary ?? "", characters: notes[i] })),
+			}),
+		}).catch(rethrow);
+		await logUsage(this.env, { kind: "ingest-cast", model, usage, bookId });
+
+		const cast = buildCast(data.characters);
+		if (cast.length === 0) throw new Error("The cast list came back empty.");
+
+		const index = new NameIndex(cast);
+		const beatsByPart: Beat[][] = parts.map((part) => linkBeats(part.idx, parseJson<RawBeat[]>(part.beats_json, []), index));
+		const noteSlugsByPart = notes.map((partNotes) =>
+			partNotes.map((note) => index.resolve(note.name)).filter((slug): slug is string => !!slug),
+		);
+
+		const statements: D1PreparedStatement[] = [db.prepare(`DELETE FROM characters WHERE book_id = ?`).bind(bookId)];
+		cast.forEach((member, order) => {
+			const first = firstAppearance(member.slug, beatsByPart, noteSlugsByPart);
+			statements.push(
+				db
+					.prepare(
+						`INSERT INTO characters (id, book_id, slug, name, aliases_json, category, sort_order, profile_json, first_part_idx, first_beat_idx)
+						 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+					)
+					.bind(
+						`${bookId}:${member.slug}`,
+						bookId,
+						member.slug,
+						member.name,
+						JSON.stringify(member.aliases),
+						member.category,
+						order,
+						JSON.stringify(member.profile),
+						first.partIdx,
+						first.beatIdx,
+					),
+			);
+		});
+		parts.forEach((part, i) => {
+			statements.push(
+				db.prepare(`UPDATE book_parts SET beats_json = ? WHERE book_id = ? AND idx = ?`).bind(JSON.stringify(beatsByPart[i]), bookId, part.idx),
+			);
+		});
+		for (let i = 0; i < statements.length; i += 40) await db.batch(statements.slice(i, i + 40));
+
+		return { characters: cast.length, beats: beatsByPart.reduce((sum, beats) => sum + beats.length, 0) };
+	}
+
+	// ------------------------------------------------------------------- bible
+	private async writeBible(bookId: string): Promise<{ ok: true }> {
+		const db = this.env.DB;
+		await db
+			.prepare(`UPDATE books SET stage = 'Writing the story bible', progress = 88, updated_at = ? WHERE id = ?`)
+			.bind(Date.now(), bookId)
+			.run();
+
+		const book = await db
+			.prepare(`SELECT title, author, title_locked, author_locked FROM books WHERE id = ?`)
+			.bind(bookId)
+			.first<{ title: string; author: string | null; title_locked: number; author_locked: number }>();
+		if (!book) throw new NonRetryableError("The book no longer exists.");
+		const titleLocked = !!book.title_locked;
+		const authorLocked = !!book.author_locked;
+		const { results: parts } = await db
+			.prepare(`SELECT idx, title, summary, beats_json FROM book_parts WHERE book_id = ? ORDER BY idx`)
+			.bind(bookId)
+			.all<{ idx: number; title: string | null; summary: string | null; beats_json: string | null }>();
+
+		// Sample the prose from the first part that actually contains story.
+		const firstStory = parts.find((part) => parseJson<Beat[]>(part.beats_json, []).length > 0) ?? parts[0];
+		const sampleRow = await db
+			.prepare(`SELECT text FROM book_parts WHERE book_id = ? AND idx = ?`)
+			.bind(bookId, firstStory.idx)
+			.first<{ text: string }>();
+
+		const model = this.env.MODEL_INGEST;
+		const { data, usage } = await chatJson<BookBible>(this.env, {
+			model,
+			maxTokens: 8000,
+			temperature: 0.3,
+			messages: biblePrompt({
+				title: book.title,
+				author: book.author,
+				partSummaries: parts.map((part) => ({ title: part.title, summary: part.summary ?? "" })),
+				openingSample: truncate(sampleRow?.text ?? "", 9000),
+			}),
+		}).catch(rethrow);
+		await logUsage(this.env, { kind: "ingest-bible", model, usage, bookId });
+
+		const plot = asText(data.plot_summary);
+		if (!plot) throw new Error("The story bible came back without a plot summary.");
+
+		await db
+			.prepare(
+				`UPDATE books SET plot_summary = ?1, style_notes = ?2, description = COALESCE(?3, description),
+				   published_year = COALESCE(published_year, ?4),
+				   title = CASE WHEN ?5 = 0 AND ?6 IS NOT NULL THEN ?6 ELSE title END,
+				   author = CASE WHEN ?7 = 0 AND author IS NULL THEN ?8 ELSE author END,
+				   updated_at = ?9
+				 WHERE id = ?10`,
+			)
+			.bind(
+				plot,
+				asText(data.style_notes),
+				asText(data.description) || null,
+				asText(data.published_year) || null,
+				titleLocked ? 1 : 0,
+				asText(data.title) || null,
+				authorLocked ? 1 : 0,
+				asText(data.author) || null,
+				Date.now(),
+				bookId,
+			)
+			.run();
+		return { ok: true };
+	}
+
+	// ---------------------------------------------------------------- finalize
+	private async finalize(bookId: string): Promise<{ ok: true }> {
+		const db = this.env.DB;
+		const counts = await db
+			.prepare(
+				`SELECT (SELECT COUNT(*) FROM characters WHERE book_id = ?1) AS characters,
+				        (SELECT COALESCE(SUM(json_array_length(beats_json)), 0) FROM book_parts WHERE book_id = ?1) AS beats`,
+			)
+			.bind(bookId)
+			.first<{ characters: number; beats: number }>();
+		if (!counts || counts.characters === 0 || counts.beats === 0) {
+			throw new NonRetryableError("Processing finished, but no characters or story beats were found in this text.");
+		}
+		await db
+			.prepare(`UPDATE books SET status = 'ready', stage = NULL, progress = 100, error = NULL, updated_at = ? WHERE id = ?`)
+			.bind(Date.now(), bookId)
+			.run();
+		return { ok: true };
+	}
+}

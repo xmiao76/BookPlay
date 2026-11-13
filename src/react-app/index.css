@@ -1,0 +1,122 @@
+@import "tailwindcss";
+
+/*
+ * BookPlay — "paper and ink" reading room.
+ * Every colour, font and shadow the app uses is a token defined here.
+ */
+@theme {
+	/* Paper and ink */
+	--color-paper: #f6f1e7;
+	--color-paper-deep: #ede6d6;
+	--color-card: #fcf9f2;
+	--color-ink: #231f1a;
+	--color-ink-soft: #4d463c;
+	--color-ink-faint: #6f675b;
+	--color-line: #dfd6c4;
+	--color-line-strong: #c9bda7;
+
+	/* One accent, one highlight, one warning */
+	--color-forest: #2f4a3c;
+	--color-forest-deep: #223629;
+	--color-forest-tint: #e2e9e0;
+	--color-gold: #b28f45;
+	--color-gold-deep: #76581a;
+	--color-gold-tint: #f1e6c9;
+	--color-rust: #96392a;
+	--color-rust-tint: #f6e3dc;
+
+	/* Serif for reading and headings, system sans for interface chrome */
+	--font-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+	--font-sans:
+		system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+
+	--shadow-soft:
+		0 1px 2px rgb(35 31 26 / 0.05), 0 10px 24px -14px rgb(35 31 26 / 0.22);
+	--shadow-book:
+		0 1px 1px rgb(35 31 26 / 0.18), 0 10px 20px -10px rgb(35 31 26 / 0.45);
+	--shadow-dialog:
+		0 2px 6px rgb(35 31 26 / 0.08), 0 30px 60px -20px rgb(35 31 26 / 0.4);
+
+	--animate-writing: writing 1.4s ease-in-out infinite;
+	--animate-rise: rise 180ms ease-out both;
+
+	@keyframes writing {
+		0%,
+		80%,
+		100% {
+			opacity: 0.25;
+		}
+		40% {
+			opacity: 1;
+		}
+	}
+
+	@keyframes rise {
+		from {
+			opacity: 0;
+			transform: translateY(6px);
+		}
+		to {
+			opacity: 1;
+			transform: none;
+		}
+	}
+}
+
+@layer base {
+	html {
+		background-color: var(--color-paper);
+		color: var(--color-ink);
+		color-scheme: light;
+		-webkit-text-size-adjust: 100%;
+	}
+
+	body {
+		min-height: 100dvh;
+		-webkit-font-smoothing: antialiased;
+		text-rendering: optimizeLegibility;
+	}
+
+	h1,
+	h2,
+	h3,
+	h4 {
+		font-family: var(--font-serif);
+		font-weight: 600;
+		text-wrap: balance;
+	}
+
+	/* One focus treatment everywhere; components only override it when they
+	   draw the ring on a wrapper instead. */
+	:focus-visible {
+		outline: 2px solid var(--color-forest);
+		outline-offset: 2px;
+	}
+
+	button:not(:disabled),
+	[role="tab"],
+	label:has(input:not(:disabled)) {
+		cursor: pointer;
+	}
+
+	::selection {
+		background-color: var(--color-gold-tint);
+		color: var(--color-ink);
+	}
+
+	/* Keep the page still behind an open modal. */
+	html:has(dialog[open]) {
+		overflow: hidden;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		*,
+		::before,
+		::after {
+			animation-duration: 0.01ms !important;
+			animation-iteration-count: 1 !important;
+			transition-duration: 0.01ms !important;
+			scroll-behavior: auto !important;
+		}
+	}
+}

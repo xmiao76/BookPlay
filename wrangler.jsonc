@@ -1,0 +1,74 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "bookplay",
+	"main": "./src/worker/index.ts",
+	"compatibility_date": "2026-10-01",
+	"compatibility_flags": ["nodejs_compat"],
+	"observability": {
+		"enabled": true
+	},
+	"upload_source_maps": true,
+
+	// The React app is served as static assets. Everything under /api/ must hit
+	// the Worker first, otherwise browser navigations (the Google sign-in
+	// redirect and callback) would be answered with index.html.
+	"assets": {
+		"directory": "./dist/client",
+		"not_found_handling": "single-page-application",
+		"run_worker_first": ["/api/*"]
+	},
+
+	// Non-secret settings. Everything private lives in .dev.vars locally and in
+	// Worker secrets (`wrangler secret put`) for production:
+	//   DEEPSEEK_API_KEY, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
+	//   ADMIN_EMAILS  comma-separated Google account emails that are always
+	//                 allowed in and are admins. Kept as a secret so personal
+	//                 addresses stay out of the repository.
+	"vars": {
+		"APP_NAME": "BookPlay",
+		"DEEPSEEK_BASE_URL": "https://api.deepseek.com",
+		"MODEL_PLAY": "deepseek-flash",
+		"MODEL_INGEST": "deepseek-v4-pro"
+	},
+
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "bookplay",
+			// The id printed by `wrangler d1 create bookplay`. Not a secret.
+			"database_id": "e944c548-cca5-48b1-b36a-06bc13bbe7f2",
+			"migrations_dir": "migrations"
+		}
+	],
+
+	"r2_buckets": [
+		{
+			"binding": "BUCKET",
+			"bucket_name": "bookplay"
+		}
+	],
+
+	"workflows": [
+		{
+			"name": "bookplay-ingest",
+			"binding": "INGEST",
+			"class_name": "IngestBookWorkflow"
+		}
+	],
+
+	"durable_objects": {
+		"bindings": [
+			{
+				"name": "PLAYTHROUGH",
+				"class_name": "PlaythroughDO"
+			}
+		]
+	},
+
+	"exports": {
+		"PlaythroughDO": {
+			"type": "durable-object",
+			"storage": "sqlite"
+		}
+	}
+}
