@@ -1,11 +1,14 @@
 /** Admin routes: add and manage books, manage who may sign in, see usage. */
 import { Hono } from "hono";
-import type { AllowlistEntry, UpdateBookRequest, UsageReport, UsageRow } from "../../shared/types";
+import type { AllowlistEntry, ModelCheck, ModelsReport, UpdateBookRequest, UsageReport, UsageRow } from "../../shared/types";
 import { requireAdmin } from "../auth/session";
-import { getAdminBook, listAdminBooks } from "../db/queries";
+import { getAdminBook, listAdminBooks, STALE_STAGE_MS } from "../db/queries";
 import type { AppEnv, Bindings } from "../env";
 import type { IngestParams } from "../ingest/workflow";
-import { badRequest, notFound, readJson } from "../lib/http";
+import { badRequest, conflict, notFound, readJson } from "../lib/http";
+import { logUsage, textModel } from "../llm";
+import { coverArtMode, describeModels, isLocalHost, resolveImageModel } from "../llm/config";
+import { JOBS } from "../llm/types";
 import { newId, now, parseEmailList } from "../lib/util";
 
 const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
@@ -155,6 +158,45 @@ adminRoutes.patch("/books/:id", async (c) => {
 	return c.json({ book: await getAdminBook(c.env, bookId, c.var.user.id) });
 });
 
+/**
+ * Draws a new cover for a book that is already playable. The drawing runs in
+ * the background (it can take a minute or two) and the book stays playable;
+ * the admin page watches `stage` to see when it is done.
+ */
+adminRoutes.post("/books/:id/cover", async (c) => {
+	const bookId = c.req.param("id");
+	let mode: string;
+	try {
+		mode = coverArtMode(c.env);
+	} catch (error) {
+		throw badRequest(error instanceof Error ? error.message : "The cover settings are not valid.");
+	}
+	if (mode === "off") throw conflict('Cover pictures are switched off (COVER_ART is "off").');
+
+	// Claim the book, so two clicks cannot draw two covers at once. A claim
+	// older than the stale limit belongs to a run that died, and may be taken over.
+	const timestamp = now();
+	const claimed = await c.env.DB.prepare(
+		`UPDATE books SET stage = 'Drawing the cover', error = NULL, updated_at = ?1
+		 WHERE id = ?2 AND status = 'ready' AND (stage IS NULL OR updated_at < ?1 - ?3)`,
+	)
+		.bind(timestamp, bookId, STALE_STAGE_MS)
+		.run();
+	if (!claimed.meta.changes) {
+		const row = await c.env.DB.prepare(`SELECT status FROM books WHERE id = ?`).bind(bookId).first<{ status: string }>();
+		if (!row) throw notFound("That book no longer exists.");
+		throw conflict(row.status === "ready" ? "A cover is already being drawn for this book." : "Only a finished book can be given a new cover.");
+	}
+
+	try {
+		await c.env.INGEST.create({ id: `${bookId}-cover-${timestamp}`, params: { bookId, task: "cover" } satisfies IngestParams });
+	} catch (error) {
+		await c.env.DB.prepare(`UPDATE books SET stage = NULL WHERE id = ? AND status = 'ready'`).bind(bookId).run();
+		throw error;
+	}
+	return c.json({ book: await getAdminBook(c.env, bookId, c.var.user.id) });
+});
+
 adminRoutes.delete("/books/:id", async (c) => {
 	const bookId = c.req.param("id");
 	const row = await c.env.DB.prepare(`SELECT attempt, source_key FROM books WHERE id = ?`)
@@ -165,7 +207,10 @@ adminRoutes.delete("/books/:id", async (c) => {
 	await stopIngest(c.env, bookId, row.attempt);
 	// Parts, characters, playthroughs and their messages go with it (ON DELETE CASCADE).
 	await c.env.DB.prepare(`DELETE FROM books WHERE id = ?`).bind(bookId).run();
-	await c.env.BUCKET.delete(row.source_key);
+	// Everything stored for the book: its text and any covers.
+	const stored = await c.env.BUCKET.list({ prefix: `books/${bookId}/` });
+	const keys = new Set([row.source_key, ...stored.objects.map((object) => object.key)]);
+	await c.env.BUCKET.delete([...keys]);
 	return c.json({ ok: true });
 });
 
@@ -199,6 +244,46 @@ adminRoutes.delete("/allowlist/:email", async (c) => {
 		c.env.DB.prepare(`DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE email = ?)`).bind(email),
 	]);
 	return c.json({ ok: true });
+});
+
+// ------------------------------------------------------------------ models
+/** Which provider and model each job uses, as configured. Keys are never included. */
+adminRoutes.get("/models", (c) => {
+	const report: ModelsReport = { models: describeModels(c.env), coverArt: "svg", image: null, coverProblem: null };
+	try {
+		report.coverArt = coverArtMode(c.env);
+		if (report.coverArt === "image") {
+			const image = resolveImageModel(c.env);
+			report.image = { host: image.host, model: image.model, keySet: !!image.apiKey };
+			if (!image.apiKey && !isLocalHost(image.host)) report.coverProblem = `No API key is set for ${image.host} (IMAGE_API_KEY).`;
+		}
+	} catch (error) {
+		report.coverProblem = error instanceof Error ? error.message : String(error);
+	}
+	return c.json(report);
+});
+
+/** Sends one tiny request per job, so a change of provider can be checked before anyone plays. */
+adminRoutes.post("/models/test", async (c) => {
+	const checks = await Promise.all(
+		JOBS.map(async (job): Promise<ModelCheck> => {
+			const started = Date.now();
+			try {
+				const model = textModel(c.env, job);
+				const { usage } = await model.text({
+					messages: [{ role: "user", content: "Reply with the single word: ready" }],
+					maxTokens: 16,
+					reasoning: false,
+					signal: AbortSignal.timeout(45_000),
+				});
+				await logUsage(c.env, { kind: "model-check", model: model.model, usage, userId: c.var.user.id });
+				return { job, ok: true, ms: Date.now() - started, error: null };
+			} catch (error) {
+				return { job, ok: false, ms: Date.now() - started, error: error instanceof Error ? error.message : String(error) };
+			}
+		}),
+	);
+	return c.json({ checks });
 });
 
 // ------------------------------------------------------------------- usage

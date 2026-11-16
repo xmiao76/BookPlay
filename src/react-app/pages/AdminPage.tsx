@@ -5,6 +5,7 @@ import { AccessSection } from "../components/admin/AccessSection";
 import { AddBookForm } from "../components/admin/AddBookForm";
 import { AdminSection } from "../components/admin/AdminSection";
 import { BooksTable } from "../components/admin/BooksTable";
+import { ModelsSection } from "../components/admin/ModelsSection";
 import { UsageSection } from "../components/admin/UsageSection";
 import { AppShell } from "../components/AppShell";
 import { Button } from "../components/Button";
@@ -18,8 +19,9 @@ import { useLoad } from "../lib/useLoad";
 /** How often the books table refreshes while something is being processed. */
 const POLL_MS = 3000;
 
+/** Being processed, or (a ready book with a stage) having its cover redrawn. */
 function isWorking(book: AdminBook): boolean {
-	return book.status === "queued" || book.status === "processing";
+	return book.status === "queued" || book.status === "processing" || (book.status === "ready" && book.stage !== null);
 }
 
 /** Admins only (the route is wrapped in <RequireAdmin>). */
@@ -28,7 +30,7 @@ export function AdminPage() {
 	const { refresh, mutate } = library;
 	useDocumentTitle("Admin");
 
-	// Poll while any book is queued or processing. Each refresh is scheduled
+	// Poll while any book is being processed or redrawn. Each refresh is scheduled
 	// after the previous one settles, so slow responses never pile up.
 	const working = library.data?.books.some(isWorking) ?? false;
 	useEffect(() => {
@@ -102,6 +104,13 @@ export function AdminPage() {
 
 				<AdminSection title="Access">
 					<AccessSection />
+				</AdminSection>
+
+				<AdminSection
+					title="Models"
+					description="Which AI provider and model does each job. These come from the site's settings; change them there and redeploy."
+				>
+					<ModelsSection />
 				</AdminSection>
 
 				<AdminSection title="Usage" description="Model calls over the last 30 days.">

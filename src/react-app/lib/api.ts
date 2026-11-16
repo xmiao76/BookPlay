@@ -7,6 +7,8 @@ import type {
 	BookSummary,
 	CreatePlaythroughRequest,
 	Me,
+	ModelCheck,
+	ModelsReport,
 	Persona,
 	PlaythroughDetail,
 	PlaythroughSummary,
@@ -170,6 +172,9 @@ export const api = {
 		json<{ book: AdminBook }>("POST", "/api/admin/books", { form }),
 	adminRetryBook: (id: string) =>
 		json<{ book: AdminBook }>("POST", `/api/admin/books/${seg(id)}/retry`),
+	/** Starts drawing a new cover in the background; `book.stage` is set until it is done. */
+	adminNewCover: (id: string) =>
+		json<{ book: AdminBook }>("POST", `/api/admin/books/${seg(id)}/cover`),
 	adminUpdateBook: (id: string, body: UpdateBookRequest) =>
 		json<{ book: AdminBook }>("PATCH", `/api/admin/books/${seg(id)}`, { body }),
 	adminDeleteBook: (id: string) =>
@@ -184,6 +189,10 @@ export const api = {
 		json<{ ok: true }>("DELETE", `/api/admin/allowlist/${seg(email)}`),
 	adminUsage: (signal?: AbortSignal) =>
 		json<UsageReport>("GET", "/api/admin/usage", { signal }),
+	adminModels: (signal?: AbortSignal) =>
+		json<ModelsReport>("GET", "/api/admin/models", { signal }),
+	/** Sends one tiny request to each job's model. Slow providers can take a while. */
+	adminTestModels: () => json<{ checks: ModelCheck[] }>("POST", "/api/admin/models/test"),
 };
 
 /**

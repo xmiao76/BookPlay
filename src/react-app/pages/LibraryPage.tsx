@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import type { BookSummary } from "../../shared/types";
 import { AppShell } from "../components/AppShell";
 import { BookCover } from "../components/BookCover";
@@ -20,12 +20,17 @@ function matches(book: BookSummary, query: string): boolean {
 	return `${book.title} ${book.author ?? ""}`.toLowerCase().includes(query);
 }
 
-function BookTile({ book }: { book: BookSummary }) {
+/**
+ * A book on the shelf. Under "In progress" it opens straight on the reader's
+ * playthroughs, so continuing is one more click; elsewhere it opens on Play.
+ */
+function BookTile({ book, resume }: { book: BookSummary; resume: boolean }) {
+	const to = resume ? `/books/${book.id}?tab=playthroughs` : `/books/${book.id}`;
 	return (
 		<li>
-			<Link to={`/books/${book.id}`} className="group block rounded-lg outline-offset-4">
+			<Link to={to} className="group block rounded-lg outline-offset-4">
 				<div className="relative transition-transform duration-200 group-hover:-translate-y-1">
-					<BookCover title={book.title} author={book.author} size="fluid" decorative />
+					<BookCover title={book.title} author={book.author} imageUrl={book.coverUrl} size="fluid" decorative />
 					{book.inProgress ? (
 						// A ribbon marks books you have an unfinished playthrough of.
 						<span
@@ -51,7 +56,12 @@ function BookTile({ book }: { book: BookSummary }) {
 export function LibraryPage() {
 	const { user } = useAuth();
 	const library = useLoad("books", (signal) => api.listBooks(signal));
-	const [filter, setFilter] = useState<Filter>("all");
+	// The filter lives in the URL so the browser's back button returns to the
+	// same shelf instead of resetting to "All books".
+	const [params, setParams] = useSearchParams();
+	const filter: Filter = params.get("show") === "progress" ? "progress" : "all";
+	const setFilter = (next: Filter) =>
+		setParams(next === "all" ? {} : { show: next }, { replace: true });
 	const [search, setSearch] = useState("");
 	useDocumentTitle("Library");
 
@@ -150,7 +160,7 @@ export function LibraryPage() {
 						) : (
 							<ul className="grid grid-cols-2 gap-x-5 gap-y-9 sm:grid-cols-3 sm:gap-x-7 md:grid-cols-4 lg:grid-cols-5">
 								{shown.map((book) => (
-									<BookTile key={book.id} book={book} />
+									<BookTile key={book.id} book={book} resume={filter === "progress"} />
 								))}
 							</ul>
 						)}

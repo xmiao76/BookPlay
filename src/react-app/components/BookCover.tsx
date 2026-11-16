@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { hashName } from "../lib/hash";
 
 interface Palette {
@@ -111,23 +112,45 @@ function titleSize(title: string): number {
 interface BookCoverProps {
 	title: string;
 	author?: string | null;
+	/**
+	 * A picture made for this book. It fills the cover, with the title on a
+	 * label over it. Without one (or until it loads, or if it fails to) the
+	 * typeset cover is shown.
+	 */
+	imageUrl?: string | null;
 	size?: Size;
 	/** Hide from assistive tech when the title is printed right beside the cover. */
 	decorative?: boolean;
 	className?: string;
 }
 
+/** The label that carries the title over a picture: cream paper, dark ink, whatever the art. */
+const PLATE = {
+	paper: "rgba(248, 241, 226, 0.95)",
+	ink: "#2a251f",
+	rule: "rgba(42, 37, 31, 0.32)",
+};
+
 /**
- * A generated cover: palette and motif come from a hash of the title, and the
- * title and author are typeset on top. Always 2:3.
+ * A book's cover, always 2:3. With a picture, the picture fills it and the
+ * title sits on a label; the words are typeset here rather than drawn into the
+ * art, so they are always sharp and correctly spelled. Without one, palette
+ * and motif come from a hash of the title.
  */
 export function BookCover({
 	title,
 	author,
+	imageUrl,
 	size = "md",
 	decorative = false,
 	className,
 }: BookCoverProps) {
+	// Tracked by address, so a new picture for the same book gets a fresh try.
+	const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
+	const [failedUrl, setFailedUrl] = useState<string | null>(null);
+	const wantsArt = !!imageUrl && failedUrl !== imageUrl;
+	const artShown = wantsArt && loadedUrl === imageUrl;
+
 	const hash = hashName(title);
 	const palette = PALETTES[hash % PALETTES.length];
 	const motif = MOTIFS[(hash >>> 5) % MOTIFS.length];
@@ -143,33 +166,83 @@ export function BookCover({
 			className={`@container relative aspect-[2/3] shrink-0 overflow-hidden rounded-[3px_6px_6px_3px] shadow-book ${WIDTHS[size]} ${className ?? ""}`}
 			style={{ backgroundColor: palette.bg, color: palette.fg }}
 		>
-			<MotifArt motif={motif} palette={palette} />
-			<div
-				aria-hidden="true"
-				className={`absolute inset-0 flex flex-col ${centred ? "items-center justify-center text-center" : ""}`}
-				style={{ padding: centred ? "0 15cqw" : "17cqw 11cqw 0 13cqw" }}
-			>
-				<span
-					className="font-serif font-semibold text-balance [overflow-wrap:anywhere]"
-					style={{ fontSize: `${titleSize(title)}cqw`, lineHeight: 1.08 }}
-				>
-					{title}
-				</span>
-				{author && size !== "sm" ? (
-					<span
-						className="font-sans uppercase"
-						style={{
-							marginTop: "7cqw",
-							fontSize: "4.4cqw",
-							lineHeight: 1.3,
-							letterSpacing: "0.14em",
-							opacity: 0.85,
-						}}
+			{artShown ? null : (
+				<>
+					<MotifArt motif={motif} palette={palette} />
+					<div
+						aria-hidden="true"
+						className={`absolute inset-0 flex flex-col ${centred ? "items-center justify-center text-center" : ""}`}
+						style={{ padding: centred ? "0 15cqw" : "17cqw 11cqw 0 13cqw" }}
 					>
-						{author}
+						<span
+							className="font-serif font-semibold text-balance [overflow-wrap:anywhere]"
+							style={{ fontSize: `${titleSize(title)}cqw`, lineHeight: 1.08 }}
+						>
+							{title}
+						</span>
+						{author && size !== "sm" ? (
+							<span
+								className="font-sans uppercase"
+								style={{
+									marginTop: "7cqw",
+									fontSize: "4.4cqw",
+									lineHeight: 1.3,
+									letterSpacing: "0.14em",
+									opacity: 0.85,
+								}}
+							>
+								{author}
+							</span>
+						) : null}
+					</div>
+				</>
+			)}
+			{wantsArt ? (
+				<img
+					src={imageUrl}
+					alt=""
+					decoding="async"
+					draggable={false}
+					onLoad={() => setLoadedUrl(imageUrl)}
+					onError={() => setFailedUrl(imageUrl)}
+					className={`absolute inset-0 size-full object-cover ${artShown ? "" : "opacity-0"}`}
+				/>
+			) : null}
+			{/* The smallest covers are thumbnails: the picture alone, with the title printed beside them. */}
+			{artShown && size !== "sm" ? (
+				<div
+					aria-hidden="true"
+					className="absolute flex flex-col items-center justify-center text-center"
+					style={{
+						// The art keeps this band calm for the label (see the cover prompt).
+						top: "16cqw",
+						left: "10cqw",
+						right: "7cqw",
+						minHeight: "36cqw",
+						padding: "5cqw 5cqw 5.5cqw",
+						backgroundColor: PLATE.paper,
+						color: PLATE.ink,
+						outline: `0.4cqw solid ${PLATE.rule}`,
+						outlineOffset: "-1.6cqw",
+						boxShadow: "0 0.6cqw 2.4cqw rgba(0, 0, 0, 0.28)",
+					}}
+				>
+					<span
+						className="font-serif font-semibold text-balance [overflow-wrap:anywhere]"
+						style={{ fontSize: `${titleSize(title) * 0.78}cqw`, lineHeight: 1.1 }}
+					>
+						{title}
 					</span>
-				) : null}
-			</div>
+					{author ? (
+						<span
+							className="font-sans uppercase"
+							style={{ marginTop: "3.2cqw", fontSize: "3.6cqw", lineHeight: 1.3, letterSpacing: "0.14em", opacity: 0.8 }}
+						>
+							{author}
+						</span>
+					) : null}
+				</div>
+			) : null}
 			{/* Spine: a shaded hinge down the left edge. */}
 			<div aria-hidden="true" className="absolute inset-y-0 left-0 w-[4.5%] bg-black/15" />
 			<div aria-hidden="true" className="absolute inset-y-0 left-[4.5%] w-px bg-white/20" />

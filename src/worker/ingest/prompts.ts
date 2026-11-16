@@ -1,5 +1,5 @@
 /** Prompts for turning a book into story data. All three calls use JSON mode. */
-import type { ChatMessage } from "../llm/deepseek";
+import type { ChatMessage } from "../llm/types";
 
 // ---------------------------------------------------------------- per part
 export interface RawBeat {
@@ -168,4 +168,75 @@ export function biblePrompt(input: {
 			content: `Working title: "${input.title}"${by}.\n\n## Part summaries\n\n${summaries}\n\n## Sample of the opening text\n\n<sample>\n${input.openingSample}\n</sample>\n\nReturn the JSON story-bible header.`,
 		},
 	];
+}
+
+// ------------------------------------------------------------------- cover
+export interface CoverBrief {
+	title: string;
+	author: string | null;
+	publishedYear: string | null;
+	description: string | null;
+	plotSummary: string | null;
+	/** The leading characters, with the appearance the book gives them. */
+	characters: { name: string; appearance: string }[];
+}
+
+/**
+ * The drawing is laid out for the cover the site typesets on top of it: the
+ * title sits on a label across the upper part, so that band has to stay calm.
+ */
+const COVER_SYSTEM = `You are a book-cover illustrator who works in SVG. You draw one striking, simple picture for the front of a book, in the flat style of a vintage travel poster or a mid-century paperback: bold shapes, a limited palette, strong silhouettes, a clear sense of place and mood.
+
+Reply with the SVG and nothing else: one <svg> element, no explanation, no code fence.
+
+Canvas
+- Start with <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 900">. The picture is cropped to this 2:3 frame, so fill all of it: begin with a full-size background, and keep anything important away from the edges.
+- A label carrying the title is laid over the cover afterwards, across the band from y=80 to y=360. Keep that band calm (sky, wall, water, plain colour): nothing that matters may sit above y=380. Put the subject in the lower part.
+
+Picture
+- Choose ONE scene or motif from the story you are given that a reader of the book would recognise at once: a place, an object, a creature, a moment. Show people as silhouettes or simple shapes, with no detailed faces.
+- Build it in layers from back to front: background, far shapes, middle ground, the main subject, foreground. Overlapping layers give depth.
+- Use 4 to 6 colours that suit the book's mood, plus lighter and darker tints of them. Gradients are welcome for sky, water and glow.
+- Aim for 40 to 120 shapes. A few well-placed shapes beat many small ones. Work out where each thing sits on the 600 by 900 canvas before you draw it, so that the parts of one object actually meet.
+
+Format rules
+- No lettering of any kind: no <text>, no title, no author, no signature.
+- Use only these elements: svg, g, defs, linearGradient, radialGradient, stop, clipPath, path, rect, circle, ellipse, line, polyline, polygon.
+- Style with attributes (fill, stroke, stroke-width, opacity, transform and so on). No <style>, class, filter, mask, pattern, <use>, <image>, animation or links.
+- Give every gradient and clipPath an id, and refer to it as url(#id).
+- Close every element. Keep the whole reply under 12,000 characters.`;
+
+function coverSubject(input: CoverBrief): string {
+	const by = input.author ? ` by ${input.author}` : "";
+	const year = input.publishedYear ? ` (first published ${input.publishedYear})` : "";
+	const lines = [`Book: "${input.title}"${by}${year}.`];
+	if (input.description) lines.push(`What it is: ${input.description}`);
+	if (input.plotSummary) lines.push(`The story: ${input.plotSummary}`);
+	if (input.characters.length > 0) {
+		lines.push(`Leading characters, as the book describes them:\n${input.characters.map((c) => `- ${c.name}: ${c.appearance}`).join("\n")}`);
+	}
+	return lines.join("\n\n");
+}
+
+/** For a text model that draws the cover as SVG. */
+export function coverPrompt(input: CoverBrief): ChatMessage[] {
+	return [
+		{ role: "system", content: COVER_SYSTEM },
+		{ role: "user", content: `${coverSubject(input)}\n\nDraw the cover illustration for this book as SVG.` },
+	];
+}
+
+/** For an image model. Kept short: these models follow a compact description best. */
+export function coverImagePrompt(input: CoverBrief): string {
+	const by = input.author ? ` by ${input.author}` : "";
+	const lead = input.characters[0];
+	return [
+		`Illustration for the front cover of the book "${input.title}"${by}.`,
+		input.description ?? "",
+		lead ? `${lead.name}: ${lead.appearance}` : "",
+		"Flat vintage-poster style: bold simple shapes, a limited palette, strong silhouettes, one clear scene from the story.",
+		"Portrait format, 2:3. Keep the upper third calm and uncluttered. Absolutely no text, letters, title or signature anywhere in the picture.",
+	]
+		.filter(Boolean)
+		.join(" ");
 }

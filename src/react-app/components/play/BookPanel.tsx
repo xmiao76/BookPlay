@@ -18,7 +18,7 @@ export function BookPanel({ book, onClose }: { book: BookSummary; onClose: () =>
 				</IconButton>
 			</div>
 			<div className="px-7 pb-10">
-				<BookCover title={book.title} author={book.author} size="lg" decorative className="mx-auto" />
+				<BookCover title={book.title} author={book.author} imageUrl={book.coverUrl} size="lg" decorative className="mx-auto" />
 				<h2 className="mt-7 font-serif text-2xl leading-tight">{book.title}</h2>
 				{byline ? <p className="mt-1.5 font-sans text-xs text-ink-faint">{byline}</p> : null}
 				{book.description ? (

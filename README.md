@@ -4,7 +4,8 @@ Turn a plain-text book into a story you can play. A signed-in reader picks a boo
 
 - **Book arc** follows the book's plot. The engine tracks story beats, nudges the story on when it stalls, and answers detours in-world.
 - **Go off script** keeps the world and cast but lets the player lead.
-- Admins add books by uploading a `.txt` file; a background job turns it into parts, story beats and a cast.
+- Admins add books by uploading a `.txt` file; a background job turns it into parts, story beats, a cast and a cover picture.
+- The AI models are swappable: any provider that speaks the OpenAI or Anthropic chat format works (see [Switching models](#switching-models)).
 
 ## Stack
 
@@ -13,10 +14,10 @@ Turn a plain-text book into a story you can play. A signed-in reader picks a boo
 | Web app | React + Vite + Tailwind, served as Cloudflare Worker static assets |
 | API | Hono on the same Worker (`/api/*`) |
 | Database | Cloudflare D1 (`migrations/`) |
-| Files | Cloudflare R2 (uploaded book text) |
+| Files | Cloudflare R2 (uploaded book text, cover pictures) |
 | Book processing | Cloudflare Workflow `IngestBookWorkflow` |
 | Play turns | Durable Object `PlaythroughDO`, one per playthrough |
-| AI | DeepSeek (`deepseek-flash` for play, `deepseek-v4-pro` for processing) |
+| AI | Set in `wrangler.jsonc`. By default DeepSeek's `deepseek-flash` for play, book processing and covers |
 | Sign-in | Google OAuth, restricted to an email allowlist |
 
 Source layout:
@@ -24,8 +25,9 @@ Source layout:
 ```
 src/shared/types.ts     API contract shared by Worker and web app
 src/worker/             API routes, auth, book processing, story engine
-  ingest/               text cleanup, splitting, prompts, the Workflow
+  ingest/               text cleanup, splitting, prompts, cover sanitizing, the Workflow
   story/                beat tracking, prompt building, stream parsing, the Durable Object
+  llm/                  the model layer: settings, OpenAI and Anthropic adapters, images
 src/react-app/          the web app
 migrations/             D1 schema
 samples/                three public-domain books used by the tests
@@ -43,7 +45,7 @@ npm install
 cp .dev.vars.example .dev.vars
 ```
 
-Edit `.dev.vars` and set `DEEPSEEK_API_KEY`. Then create the local database and start the app:
+Edit `.dev.vars` and set `LLM_API_KEY` to your DeepSeek key. Then create the local database and start the app:
 
 ```bash
 npm run db:migrate:local
@@ -57,9 +59,11 @@ Open http://localhost:5173. With `DEV_LOGIN=1` in `.dev.vars` the sign-in page s
 
 Other commands: `npm test` (unit tests), `npm run build`, `npm run lint`.
 
-### Trying it without a DeepSeek key
+### Trying it without a model key
 
-`npm run mock:llm` starts a local stand-in for DeepSeek that returns canned replies. Set `DEEPSEEK_BASE_URL=http://127.0.0.1:8788` in `.dev.vars` and restart `npm run dev`. Uploads, processing, streaming and saving all work; the story text is placeholder. Remove the line again to use the real model, and reprocess any book that was processed against the stand-in.
+`npm run mock:llm` starts a local stand-in for a model provider that returns canned replies. Set `LLM_BASE_URL=http://127.0.0.1:8788` in `.dev.vars` and restart `npm run dev`. Uploads, processing, covers, streaming and saving all work; the story text is placeholder. Remove the line again to use the real model, and reprocess any book that was processed against the stand-in.
+
+The stand-in speaks every protocol the app can use, so the other adapters can be tried the same way: add `LLM_PROTOCOL=anthropic` for the Anthropic format, or `COVER_ART=image`, `IMAGE_BASE_URL=http://127.0.0.1:8788` and `IMAGE_MODEL=mock-image` for an image model.
 
 ## Deploy to Cloudflare
 
@@ -73,7 +77,7 @@ Needs the Workers Paid plan (book processing uses Workflows with many AI calls p
 4. Apply the schema: `npm run db:migrate:remote`
 5. Deploy: `npm run deploy`
 6. Set the secrets (each command prompts for the value). `ADMIN_EMAILS` is the comma-separated list of Google account emails that are admins; it is a secret so the addresses stay out of the repository.
-   `npx wrangler secret put DEEPSEEK_API_KEY`
+   `npx wrangler secret put LLM_API_KEY`
    `npx wrangler secret put GOOGLE_CLIENT_ID`
    `npx wrangler secret put GOOGLE_CLIENT_SECRET`
    `npx wrangler secret put ADMIN_EMAILS`
@@ -96,5 +100,108 @@ Only emails in `ADMIN_EMAILS` or on the allowlist (Admin → Access) can sign in
 3. **Analyse each part** – summary, ordered story beats (with who is present), character notes.
 4. **Cast** – merge the notes into at most 20 characters with profiles; link beats to them.
 5. **Story bible** – plot summary, one-line description, style notes.
+6. **Cover** – a picture for the front of the book. This step is optional: if it fails, the book is still made ready with a typeset cover, and the admin page says why. Admin → Books → **New cover** draws another at any time.
 
-Each play turn sends DeepSeek the bible, the cast, the original text of the current part, the recent turns and a short "director's note" naming the next beat. The model replies in a line-tagged format (`@narrator: …`, `@Dorothy: …`, `@state: {…}`) that is streamed to the browser message by message.
+Each play turn sends the model the bible, the cast, the original text of the current part, the recent turns and a short "director's note" naming the next beat. The model replies in a line-tagged format (`@narrator: …`, `@Dorothy: …`, `@state: {…}`) that is streamed to the browser message by message.
+
+### Covers
+
+With `COVER_ART` set to `svg` (the default) the cover model, a text model, writes the illustration as SVG: flat, poster-style vector art. That works with any provider, including ones with no image model. On DeepSeek a cover takes about a minute and costs a cent or two; it is drawn after the book is already playable, so nobody waits for it. The drawing is never trusted as it arrives: `src/worker/ingest/svg.ts` rebuilds it from an allowlist of shapes and attributes, so scripts, styles, text, links and anything unrecognised cannot reach the stored file, and it is only ever shown through `<img>`.
+
+With `COVER_ART` set to `image`, an image model makes the picture instead (see below). Either way the title and author are typeset by the site on a label over the picture, so they are always sharp and correctly spelled.
+
+## Switching models
+
+Every call to a model goes through `src/worker/llm/`, which speaks two wire protocols:
+
+- **OpenAI Chat Completions** (`LLM_PROTOCOL: "openai"`): DeepSeek, OpenAI, Gemini, Mistral, OpenRouter, Groq, Ollama and most others.
+- **Anthropic Messages** (`LLM_PROTOCOL: "anthropic"`): Claude, and other providers that offer this format (DeepSeek does).
+
+Models are chosen in `wrangler.jsonc` under `vars`, keys are Worker secrets, and a change takes effect on the next `npm run deploy`. Admin → **Models** shows what is in force and has a **Test models** button that sends each model one tiny request.
+
+| Setting | Meaning | Default |
+|---|---|---|
+| `LLM_PROTOCOL` | `openai` or `anthropic` | `openai` |
+| `LLM_BASE_URL` | The provider's address, including any version segment it wants | DeepSeek for `openai`, Anthropic for `anthropic` |
+| `LLM_API_KEY` (secret) | The provider's key | For DeepSeek addresses, the older `DEEPSEEK_API_KEY` |
+| `MODEL_PLAY` | Narrates turns and keeps the story's memory. Wants to be fast | |
+| `MODEL_INGEST` | Reads uploaded books. Wants to be thorough | |
+| `MODEL_COVER` | Draws covers when `COVER_ART` is `svg` | `MODEL_INGEST` |
+| `LLM_DIALECT` | Provider habits within a protocol: `auto`, `deepseek`, `openai`, `claude`, `generic` | `auto` (from the address) |
+| `LLM_JSON_MODE` | `native`, or `prompt` for providers without a JSON response mode | `native` |
+| `LLM_EXTRA_BODY` | A JSON object merged into every request; `null` removes a field | |
+| `COVER_ART` | `svg`, `image` or `off` | `svg` |
+| `COVER_REASONING` | `on` lets the cover model reason before it draws. On DeepSeek that took five minutes instead of one per cover, for no visible gain | `off` |
+| `IMAGE_BASE_URL`, `IMAGE_MODEL`, `IMAGE_API_KEY` (secret) | The image model, for `COVER_ART: "image"`. OpenAI Images format (`POST <base>/images/generations`) | |
+| `IMAGE_SIZE`, `IMAGE_EXTRA_BODY` | Optional picture size (for example `1024x1536`) and extra request fields | |
+
+Any job can use a different provider: prefix a setting with `PLAY_`, `INGEST_` or `COVER_` in place of `LLM_` (`PLAY_PROTOCOL`, `PLAY_BASE_URL`, `PLAY_API_KEY`, `PLAY_DIALECT`, `PLAY_JSON_MODE`, `PLAY_EXTRA_BODY`). The cover job follows the ingest job unless it has settings of its own.
+
+A key is only ever sent to the provider it was set for. If you point a job, or everything, at a new address and forget its key, the calls fail with "No API key is set for …" rather than sending another provider's key there.
+
+### Examples
+
+OpenAI, for everything:
+
+```jsonc
+"LLM_PROTOCOL": "openai",
+"LLM_BASE_URL": "https://api.openai.com/v1",
+"MODEL_PLAY": "<a fast model>",
+"MODEL_INGEST": "<a capable model>"
+```
+
+```bash
+npx wrangler secret put LLM_API_KEY
+```
+
+Current OpenAI models reason before they answer. Add `"PLAY_EXTRA_BODY": "{\"reasoning_effort\":\"low\"}"` (or the lowest setting your model takes) to keep turns quick.
+
+Claude, for everything:
+
+```jsonc
+"LLM_PROTOCOL": "anthropic",
+"MODEL_PLAY": "claude-opus-5-5",
+"MODEL_INGEST": "claude-opus-5-5"
+```
+
+On Anthropic's own API the adapter follows the current Claude rules: it sends no temperature, sets thinking depth by effort (low for turns and book processing, high for covers), marks the large fixed part of each turn for prompt caching, and asks for server-side refusal fallback on the models that support it. To change any of that, use `LLM_EXTRA_BODY`; for example `{"fallbacks":null}` turns the fallback off and `{"output_config":{"effort":"medium"}}` raises the effort.
+
+Other OpenAI-format providers differ only in the address:
+
+| Provider | `LLM_BASE_URL` |
+|---|---|
+| Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| OpenRouter | `https://openrouter.ai/api/v1` |
+| Ollama on this machine (no key needed) | `http://localhost:11434/v1` |
+
+DeepSeek for books, another provider for play:
+
+```jsonc
+"LLM_BASE_URL": "https://api.deepseek.com",
+"MODEL_INGEST": "deepseek-v4-pro",
+"PLAY_BASE_URL": "https://openrouter.ai/api/v1",
+"MODEL_PLAY": "<model id at that provider>"
+```
+
+```bash
+npx wrangler secret put PLAY_API_KEY
+```
+
+An image model for covers:
+
+```jsonc
+"COVER_ART": "image",
+"IMAGE_BASE_URL": "https://api.openai.com/v1",
+"IMAGE_MODEL": "<an image model>",
+"IMAGE_SIZE": "1024x1536"
+```
+
+```bash
+npx wrangler secret put IMAGE_API_KEY
+```
+
+### What has been tried
+
+DeepSeek is exercised end to end through both protocols (`https://api.deepseek.com` and `https://api.deepseek.com/anthropic`). The other providers above, the Claude-specific rules and the image adapter are covered by unit tests and the local stand-in, but have not been run against the real services. If a provider rejects a request, its error is shown by **Test models** and in the book's row on the admin page; `LLM_DIALECT`, `LLM_JSON_MODE` and `LLM_EXTRA_BODY` are the levers for adjusting what is sent.
+
+Switching the play model takes effect at once for every playthrough. Books already processed keep their story data and covers; reprocess a book (delete and upload again) only if you want a new model's reading of it.

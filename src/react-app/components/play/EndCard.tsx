@@ -21,7 +21,7 @@ export function EndCard({ bookId, bookTitle }: { bookId: string; bookTitle: stri
 			<p className="mx-auto mt-2 max-w-xs font-serif text-[15px] text-ink-soft text-pretty">
 				You've reached the close of your telling of {bookTitle}.
 			</p>
-			<ButtonLink to={`/books/${bookId}`} variant="primary" className="mt-6">
+			<ButtonLink to={`/books/${bookId}?tab=playthroughs`} variant="primary" className="mt-6">
 				Back to the book
 			</ButtonLink>
 		</section>

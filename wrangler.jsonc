@@ -20,15 +20,30 @@
 
 	// Non-secret settings. Everything private lives in .dev.vars locally and in
 	// Worker secrets (`wrangler secret put`) for production:
-	//   DEEPSEEK_API_KEY, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
+	//   LLM_API_KEY   key of the model provider below. For DeepSeek the older
+	//                 name DEEPSEEK_API_KEY is still read when this is not set.
+	//   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
 	//   ADMIN_EMAILS  comma-separated Google account emails that are always
 	//                 allowed in and are admins. Kept as a secret so personal
 	//                 addresses stay out of the repository.
 	"vars": {
 		"APP_NAME": "BookPlay",
-		"DEEPSEEK_BASE_URL": "https://api.deepseek.com",
-		"MODEL_PLAY": "deepseek-flash",
-		"MODEL_INGEST": "deepseek-v4-pro"
+
+		// Which AI models do the work. See "Switching models" in README.md for
+		// other providers, per-job providers (PLAY_*, INGEST_*, COVER_*) and
+		// image models. The Admin page shows what is in force.
+		"LLM_PROTOCOL": "openai",                     // "openai" (Chat Completions) or "anthropic" (Messages)
+		"LLM_BASE_URL": "https://api.deepseek.com",   // the provider's address
+		"MODEL_PLAY": "deepseek-flash",               // narrates turns
+		// Reads uploaded books. Compared with deepseek-v4-pro on The Wonderful
+		// Wizard of Oz (November 2026): the same parts, beats and plot coverage
+		// at about a third of the cost, with a slightly less tidy cast ranking.
+		"MODEL_INGEST": "deepseek-flash",
+		// "MODEL_COVER": "deepseek-flash",           // draws covers; defaults to MODEL_INGEST
+
+		// How a book gets its cover picture: "svg" (the cover model draws it),
+		// "image" (an image model; needs IMAGE_BASE_URL and IMAGE_MODEL) or "off".
+		"COVER_ART": "svg"
 	},
 
 	"d1_databases": [

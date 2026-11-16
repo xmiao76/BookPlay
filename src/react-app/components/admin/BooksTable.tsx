@@ -4,6 +4,7 @@ import type { AdminBook, BookStatus } from "../../../shared/types";
 import { api, toApiError } from "../../lib/api";
 import { BOOK_STATUS_LABEL, formatNumber } from "../../lib/format";
 import { Badge, type BadgeTone } from "../Badge";
+import { BookCover } from "../BookCover";
 import { Button } from "../Button";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { EmptyState, Notice } from "../Notice";
@@ -19,7 +20,7 @@ const STATUS_TONE: Record<BookStatus, BadgeTone> = {
 
 /** Six columns from `md` up; below that each row stacks into a card. */
 const COLUMNS =
-	"md:grid md:grid-cols-[minmax(0,2.2fr)_6.5rem_minmax(0,1.5fr)_3.5rem_5.5rem_11.5rem] md:items-center md:gap-4";
+	"md:grid md:grid-cols-[minmax(0,2.2fr)_6.5rem_minmax(0,1.5fr)_3.5rem_5.5rem_15.5rem] md:items-center md:gap-4";
 
 interface BooksTableProps {
 	books: AdminBook[];
@@ -30,32 +31,42 @@ interface BooksTableProps {
 interface BookRowProps {
 	book: AdminBook;
 	retrying: boolean;
+	/** The request to start a new cover is on its way. */
+	startingCover: boolean;
 	onRetry: () => void;
+	onNewCover: () => void;
 	onEdit: () => void;
 	onDelete: () => void;
 }
 
-function BookRow({ book, retrying, onRetry, onEdit, onDelete }: BookRowProps) {
+function BookRow({ book, retrying, startingCover, onRetry, onNewCover, onEdit, onDelete }: BookRowProps) {
 	const working = book.status === "queued" || book.status === "processing";
+	// A ready book has a stage only while its cover is being redrawn.
+	const drawingCover = book.status === "ready" && book.stage !== null;
 	const stage =
 		book.stage ?? (book.status === "ready" ? "Complete" : working ? "Waiting to start" : "Stopped");
 
 	return (
 		<div role="row" className={`px-4 py-4 ${COLUMNS}`}>
-			<div role="cell" className="min-w-0">
+			<div role="cell" className="flex min-w-0 items-center gap-3">
 				{book.status === "ready" ? (
-					<Link
-						to={`/books/${book.id}`}
-						className="font-serif text-[1.05rem] leading-snug text-ink underline decoration-line-strong underline-offset-4 hover:decoration-forest"
-					>
-						{book.title}
-					</Link>
-				) : (
-					<span className="font-serif text-[1.05rem] leading-snug text-ink">{book.title}</span>
-				)}
-				<p className="truncate font-sans text-xs text-ink-faint">
-					{book.author ?? "Unknown author"} · {formatNumber(book.wordCount)} words
-				</p>
+					<BookCover title={book.title} author={book.author} imageUrl={book.coverUrl} size="sm" decorative className="w-9" />
+				) : null}
+				<div className="min-w-0">
+					{book.status === "ready" ? (
+						<Link
+							to={`/books/${book.id}`}
+							className="font-serif text-[1.05rem] leading-snug text-ink underline decoration-line-strong underline-offset-4 hover:decoration-forest"
+						>
+							{book.title}
+						</Link>
+					) : (
+						<span className="font-serif text-[1.05rem] leading-snug text-ink">{book.title}</span>
+					)}
+					<p className="truncate font-sans text-xs text-ink-faint">
+						{book.author ?? "Unknown author"} · {formatNumber(book.wordCount)} words
+					</p>
+				</div>
 			</div>
 
 			<div role="cell" className="max-md:mt-2">
@@ -68,7 +79,7 @@ function BookRow({ book, retrying, onRetry, onEdit, onDelete }: BookRowProps) {
 					value={book.progress / 100}
 					label={`Processing progress for ${book.title}`}
 					showValue
-					tone={book.status === "failed" ? "rust" : book.status === "ready" ? "forest" : "gold"}
+					tone={book.status === "failed" ? "rust" : drawingCover ? "gold" : book.status === "ready" ? "forest" : "gold"}
 					className="mt-1"
 				/>
 			</div>
@@ -89,6 +100,11 @@ function BookRow({ book, retrying, onRetry, onEdit, onDelete }: BookRowProps) {
 						Retry
 					</Button>
 				) : null}
+				{book.status === "ready" ? (
+					<Button size="sm" variant="ghost" busy={startingCover || drawingCover} onClick={onNewCover}>
+						New cover
+					</Button>
+				) : null}
 				<Button size="sm" variant="ghost" onClick={onEdit}>
 					Edit
 				</Button>
@@ -104,11 +120,19 @@ function BookRow({ book, retrying, onRetry, onEdit, onDelete }: BookRowProps) {
 					</p>
 				</div>
 			) : null}
+			{/* On a ready book this is only a note, such as a cover that could not be drawn. */}
+			{book.status === "ready" && book.error && !drawingCover ? (
+				<div role="cell" className="mt-3 md:col-span-6 md:mt-0">
+					<p className="rounded-md bg-paper-deep px-3 py-2 font-sans text-xs text-ink-soft [overflow-wrap:anywhere]">
+						{book.error}
+					</p>
+				</div>
+			) : null}
 		</div>
 	);
 }
 
-/** Every book with its processing state, and the Retry / Edit / Delete actions. */
+/** Every book with its processing state, and the Retry / New cover / Edit / Delete actions. */
 export function BooksTable({ books, onChanged, onDeleted }: BooksTableProps) {
 	const [editing, setEditing] = useState<AdminBook | null>(null);
 	const [deleteTarget, setDeleteTarget] = useState<AdminBook | null>(null);
@@ -116,6 +140,21 @@ export function BooksTable({ books, onChanged, onDeleted }: BooksTableProps) {
 	const [deleteError, setDeleteError] = useState<string | null>(null);
 	const [retryingId, setRetryingId] = useState<string | null>(null);
 	const [retryError, setRetryError] = useState<string | null>(null);
+	const [coverId, setCoverId] = useState<string | null>(null);
+
+	/** Starts a new cover. The drawing runs in the background; the page polls until the book's stage clears. */
+	async function newCover(book: AdminBook) {
+		setCoverId(book.id);
+		setRetryError(null);
+		try {
+			const { book: updated } = await api.adminNewCover(book.id);
+			onChanged(updated);
+		} catch (err) {
+			setRetryError(`Couldn't start a new cover for "${book.title}": ${toApiError(err).message}`);
+		} finally {
+			setCoverId(null);
+		}
+	}
 
 	async function retry(book: AdminBook) {
 		setRetryingId(book.id);
@@ -183,7 +222,9 @@ export function BooksTable({ books, onChanged, onDeleted }: BooksTableProps) {
 							key={book.id}
 							book={book}
 							retrying={retryingId === book.id}
+							startingCover={coverId === book.id}
 							onRetry={() => retry(book)}
+							onNewCover={() => newCover(book)}
 							onEdit={() => setEditing(book)}
 							onDelete={() => {
 								setDeleteError(null);

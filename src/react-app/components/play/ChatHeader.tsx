@@ -43,7 +43,8 @@ export function ChatHeader({ playthrough, showPanelToggle, onOpenPanel }: ChatHe
 						) : null}
 					</div>
 				</div>
-				<ButtonLink to={`/books/${playthrough.bookId}`} size="sm">
+				{/* You came from a playthrough, so return to the list of them. */}
+				<ButtonLink to={`/books/${playthrough.bookId}?tab=playthroughs`} size="sm">
 					Close book
 				</ButtonLink>
 			</div>

@@ -73,6 +73,7 @@ export function BookPage() {
 						<BookCover
 							title={book.title}
 							author={book.author}
+							imageUrl={book.coverUrl}
 							size="lg"
 							decorative
 							className="max-lg:w-40"

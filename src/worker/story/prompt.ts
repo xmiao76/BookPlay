@@ -1,8 +1,8 @@
 /**
- * Builds the DeepSeek request for one play turn.
+ * Builds the model request for one play turn.
  *
- * The request is ordered from most stable to most volatile so DeepSeek's
- * automatic prefix cache covers the bulk of it on every turn:
+ * The request is ordered from most stable to most volatile so the provider's
+ * prompt cache covers the bulk of it on every turn:
  *
  *   system    rules, book bible, cast, player, mode        (fixed for a playthrough)
  *             current part of the book: canon so far, text (changes when the part changes)
@@ -10,7 +10,7 @@
  *   user      director's notes for this turn + the player's input
  */
 import type { StoryMode } from "../../shared/types";
-import type { ChatMessage } from "../llm/deepseek";
+import type { ChatMessage } from "../llm";
 import type { BeatWindow } from "./state";
 import type { Beat, CastMember } from "./types";
 
@@ -143,7 +143,7 @@ The @state line comes last, exactly once. "beats_done" lists the ids of the beat
 - Never speak, act, think, feel or decide for ${player.name}, not even with words or thoughts the book gives that character. Describe only what they perceive and what follows from what they said they do.
 - When the next thing in the story is something ${player.name} must do themselves (open the door, drink from the bottle, answer the question), put it in front of them and stop. It happens when they do it. Never walk them through a string of actions they did not state.
 - Give the other characters their own voices and wants (see the cast). Where the moment matches, use their lines from the book text.
-- Keep it short: about 130 words for the whole turn at most. One narrator passage of 40 to 90 words; then, when anyone else is present, one to three character lines of 10 to 40 words each. A closing narrator line of at most 30 words may follow the characters. Never write two narrator messages in a row.
+- Keep it short: about 95 words for the whole turn at most. One narrator passage of 35 to 55 words; then, when anyone else is present, one or two character lines of 8 to 30 words each (a third only when the scene truly needs it). A closing narrator line of at most 25 words may follow the characters. Never write two narrator messages in a row.
 - End every turn where ${player.name} has something to respond to: a question put to them, a danger, a choice, something to look at.`,
 
 		`# Output format

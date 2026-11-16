@@ -15,6 +15,7 @@
  *
  *   GET    /api/books                        -> { books: BookSummary[] }
  *   GET    /api/books/:id                    -> { book: BookDetail }
+ *   GET    /api/books/:id/cover              -> the cover picture (use BookSummary.coverUrl in <img>)
  *
  *   GET    /api/personas                     -> { personas: Persona[] }
  *   POST   /api/personas  {name,description} -> { persona: Persona }
@@ -32,12 +33,16 @@
  *   GET    /api/admin/books                  -> { books: AdminBook[] }
  *   POST   /api/admin/books  (multipart: file | text, title?, author?) -> { book: AdminBook }
  *   POST   /api/admin/books/:id/retry        -> { book: AdminBook }
+ *   POST   /api/admin/books/:id/cover        -> { book: AdminBook }   (draws a new cover in the background;
+ *                                               409 if one is already being drawn)
  *   PATCH  /api/admin/books/:id  UpdateBookRequest -> { book: AdminBook }
  *   DELETE /api/admin/books/:id              -> { ok: true }
  *   GET    /api/admin/allowlist              -> { entries: AllowlistEntry[]; admins: string[] }
  *   POST   /api/admin/allowlist  {email}     -> { entry: AllowlistEntry }
  *   DELETE /api/admin/allowlist/:email       -> { ok: true }
  *   GET    /api/admin/usage                  -> UsageReport
+ *   GET    /api/admin/models                 -> ModelsReport
+ *   POST   /api/admin/models/test            -> { checks: ModelCheck[] }  (one tiny request per job)
  *
  * Server-sent events: every event is one `data: <JSON TurnEvent>\n\n` frame.
  */
@@ -76,6 +81,8 @@ export interface BookSummary {
 	publishedYear: string | null;
 	language: string;
 	wordCount: number;
+	/** Address of the cover picture, or null when the book has only its typeset cover. */
+	coverUrl: string | null;
 	/** The signed-in user has an unfinished playthrough of this book. */
 	inProgress: boolean;
 }
@@ -175,10 +182,14 @@ export type TurnEvent =
 // ----------------------------------------------------------------- admin
 export interface AdminBook extends BookSummary {
 	status: BookStatus;
-	/** Human-readable name of the processing step in progress. */
+	/**
+	 * Human-readable name of the step in progress. A ready book has one only
+	 * while a new cover is being drawn.
+	 */
 	stage: string | null;
 	/** 0..100 */
 	progress: number;
+	/** Why processing failed; on a ready book, a note about something minor such as a cover that could not be drawn. */
 	error: string | null;
 	partCount: number;
 	characterCount: number;
@@ -210,4 +221,39 @@ export interface UsageRow {
 export interface UsageReport {
 	/** Totals over the last 30 days, grouped by call kind and model. */
 	rows: UsageRow[];
+}
+
+/** What each kind of model work is called in settings: story turns, book processing, cover drawing. */
+export type ModelJob = "play" | "ingest" | "cover";
+
+export interface ModelInfo {
+	job: ModelJob;
+	/** Wire protocol: "openai" (Chat Completions) or "anthropic" (Messages). Null when the settings are broken. */
+	protocol: "openai" | "anthropic" | null;
+	/** Host name of the provider. */
+	host: string | null;
+	model: string | null;
+	/** An API key is configured for this host. The key itself is never sent to the browser. */
+	keySet: boolean;
+	/** What is wrong with this job's settings, if anything. */
+	problem: string | null;
+}
+
+export interface ModelsReport {
+	models: ModelInfo[];
+	/** How covers get a picture: drawn by the cover model as SVG, made by an image model, or not at all. */
+	coverArt: "svg" | "image" | "off";
+	/** The image model, when coverArt is "image". */
+	image: { host: string; model: string; keySet: boolean } | null;
+	/** What is wrong with the cover settings, if anything. */
+	coverProblem: string | null;
+}
+
+export interface ModelCheck {
+	job: ModelJob;
+	ok: boolean;
+	/** How long the tiny test request took. */
+	ms: number;
+	/** The provider's error when the check failed. */
+	error: string | null;
 }

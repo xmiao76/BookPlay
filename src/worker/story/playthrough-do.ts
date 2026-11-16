@@ -14,7 +14,7 @@ import type { Message, TurnEvent } from "../../shared/types";
 import { getPlaythrough, loadCast, loadMessages, toPlaythroughSummary, type PlaythroughRow } from "../db/queries";
 import type { Bindings } from "../env";
 import { NameIndex } from "../ingest/cast";
-import { chatJson, chatStream, LlmError, logUsage } from "../llm/deepseek";
+import { LlmError, logUsage, textModel } from "../llm";
 import { newId, now, parseJson, slugify, truncate } from "../lib/util";
 import { buildMemoryMessages, buildTurnMessages, type HistoryTurn, type PromptBook, type PromptPart } from "./prompt";
 import { applyTurn, buildWindow, normalizePointer, STALL_LIMIT, type BeatWindow, type PartBeats } from "./state";
@@ -74,9 +74,15 @@ const frame = (event: TurnEvent): Uint8Array => encoder.encode(`data: ${JSON.str
 function friendlyError(error: unknown): string {
 	if (error instanceof TurnFault) return error.message;
 	if (error instanceof LlmError) {
-		if (error.status === 401) return "The storyteller is not set up yet: the DeepSeek API key is missing or was rejected.";
-		if (error.status === 402) return "The storyteller is out of credit. The site owner needs to top up the DeepSeek account.";
-		if (error.status === 429) return "The storyteller is busy right now. Please try again in a moment.";
+		if (error.status === 401 || error.status === 403) {
+			return "The storyteller is not set up yet: the model provider's API key is missing or was rejected.";
+		}
+		if (error.status === 402) return "The storyteller is out of credit. The site owner needs to top up the model provider's account.";
+		if (error.status === 400 || error.status === 404) {
+			return "The storyteller is not set up correctly. The site owner needs to check the model settings.";
+		}
+		if (error.status === 422) return "The storyteller declined to continue this scene. Try a different action.";
+		if (error.status === 429 || error.status === 529) return "The storyteller is busy right now. Please try again in a moment.";
 	}
 	if (error instanceof Error && error.name === "AbortError") return "The storyteller took too long to answer. Please try again.";
 	return "The storyteller could not continue. Please try again.";
@@ -350,7 +356,7 @@ export class PlaythroughDO extends DurableObject<Bindings> {
 		messages: ReturnType<typeof buildTurnMessages>,
 		emit: (event: TurnEvent) => void,
 	): Promise<{ drafts: Draft[]; stateRaw: string | null }> {
-		const model = this.env.MODEL_PLAY;
+		const model = textModel(this.env, "play");
 
 		for (let attempt = 0; ; attempt++) {
 			const drafts: Draft[] = [];
@@ -405,12 +411,11 @@ export class PlaythroughDO extends DurableObject<Bindings> {
 			const abort = new AbortController();
 			const timer = setTimeout(() => abort.abort(), TURN_TIMEOUT_MS);
 			try {
-				const stream = await chatStream(this.env, {
-					model,
+				const stream = await model.stream({
 					messages,
 					maxTokens: 900,
 					temperature: 0.85,
-					thinking: false,
+					reasoning: false,
 					signal: abort.signal,
 				});
 				const parser = new TurnStreamParser();
@@ -419,12 +424,16 @@ export class PlaythroughDO extends DurableObject<Bindings> {
 				closeOpen();
 				await logUsage(this.env, {
 					kind: "turn",
-					model,
+					model: model.model,
 					usage: stream.usage(),
 					userId: row.user_id,
 					bookId: row.book_id,
 					playthroughId: row.id,
 				});
+			} catch (error) {
+				// Adapters report an aborted request in their own ways; the timer is the truth.
+				if (abort.signal.aborted) throw new TurnFault("The storyteller took too long to answer. Please try again.");
+				throw error;
 			} finally {
 				clearTimeout(timer);
 			}
@@ -572,12 +581,11 @@ export class PlaythroughDO extends DurableObject<Bindings> {
 		const toFold = history.filter((entry) => entry.turn < foldBelow);
 		if (toFold.length === 0) return;
 
-		const model = this.env.MODEL_PLAY;
-		const { data, usage } = await chatJson<{ summary?: unknown }>(this.env, {
-			model,
+		const model = textModel(this.env, "play");
+		const { data, usage } = await model.json<{ summary?: unknown }>({
 			maxTokens: 1200,
 			temperature: 0.2,
-			thinking: false,
+			reasoning: false,
 			messages: buildMemoryMessages({
 				bookTitle: context.book.title,
 				playerName: row.player_name,
@@ -585,7 +593,7 @@ export class PlaythroughDO extends DurableObject<Bindings> {
 				turns: toFold,
 			}),
 		});
-		await logUsage(this.env, { kind: "memory", model, usage, userId: row.user_id, bookId: row.book_id, playthroughId: row.id });
+		await logUsage(this.env, { kind: "memory", model: model.model, usage, userId: row.user_id, bookId: row.book_id, playthroughId: row.id });
 
 		const summary = typeof data.summary === "string" ? data.summary.trim() : "";
 		if (!summary) return;

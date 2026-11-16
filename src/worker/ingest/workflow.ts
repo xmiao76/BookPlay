@@ -1,7 +1,11 @@
 /**
  * Background job that turns an uploaded text file into a playable book.
  *
- *   split  ->  one analysis call per part (4 at a time)  ->  cast  ->  story bible  ->  ready
+ *   split  ->  one analysis call per part (4 at a time)  ->  cast  ->  story bible  ->  ready  ->  cover
+ *
+ * The cover is drawn last, once the book is already playable, because it can
+ * take minutes and is optional: if it cannot be drawn the book keeps its
+ * typeset cover. A run with `task: "cover"` only redraws the cover of a ready book.
  *
  * Workflow rules followed here: the instance only receives the book id, every
  * step writes its own output to D1 and returns something tiny (step results are
@@ -11,22 +15,64 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 import { NonRetryableError } from "cloudflare:workflows";
 import type { Bindings } from "../env";
-import { chatJson, LlmError, logUsage } from "../llm/deepseek";
+import { type Job, LlmError, logUsage, type TextModel, textModel } from "../llm";
+import { coverArtMode, coverReasoning, resolveImageModel } from "../llm/config";
+import { generateImage } from "../llm/image";
 import { parseJson, truncate } from "../lib/util";
 import type { Beat } from "../story/types";
 import { asText, buildCast, cleanPartCharacters, firstAppearance, linkBeats, NameIndex, type PartCharacterNote } from "./cast";
 import { normalizeBook } from "./normalize";
-import { biblePrompt, castPrompt, partPrompt, type BookBible, type PartAnalysis, type RawBeat, type RawCastEntry } from "./prompts";
+import {
+	biblePrompt,
+	castPrompt,
+	coverImagePrompt,
+	coverPrompt,
+	partPrompt,
+	type BookBible,
+	type CoverBrief,
+	type PartAnalysis,
+	type RawBeat,
+	type RawCastEntry,
+} from "./prompts";
 import { splitIntoParts } from "./split";
+import { sanitizeSvg, type SanitizedSvg } from "./svg";
 
 export interface IngestParams {
 	bookId: string;
+	/** "cover" redraws the cover of a book that is already playable; otherwise the whole book is processed. */
+	task?: "cover";
 }
 
 const STEP = {
 	retries: { limit: 3, delay: "15 seconds", backoff: "exponential" },
 	timeout: "10 minutes",
 } as const;
+
+/**
+ * The cover is a nicety, drawn after the book is already playable: one retry,
+ * then the book keeps its typeset cover. A drawing takes about a minute, or
+ * about five with COVER_REASONING on, hence the long timeout.
+ */
+const COVER_STEP = {
+	retries: { limit: 1, delay: "10 seconds", backoff: "constant" },
+	timeout: "14 minutes",
+} as const;
+
+/** How many drawings to ask for before giving up on an unusable one. */
+const COVER_ATTEMPTS = 2;
+
+interface CoverResult {
+	/** R2 key of the new cover, or null when none was made. */
+	cover: string | null;
+	/** Why none was made, for the admin page. Null when all is well or covers are switched off. */
+	note: string | null;
+}
+
+/** A short reason for the admin page when the cover step itself failed. */
+function coverFailure(error: unknown): string {
+	const raw = error instanceof Error ? error.message : String(error);
+	return truncate(`The cover could not be drawn: ${raw.replace(/^(?:\w*Error:\s*)+/, "")}`, 300);
+}
 
 const MAP_CONCURRENCY = 4;
 
@@ -38,8 +84,26 @@ function rethrow(error: unknown): never {
 
 export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParams> {
 	async run(event: Readonly<WorkflowEvent<IngestParams>>, step: WorkflowStep): Promise<void> {
-		const { bookId } = event.payload;
+		const { bookId, task } = event.payload;
 		const db = this.env.DB;
+		// Names the cover file. Taken from the run, not the clock, so a retried step overwrites its own file.
+		const stamp = event.timestamp.getTime();
+
+		// Runs on a book that is already playable, and leaves it so whatever happens.
+		const drawCover = async (): Promise<void> => {
+			let note: string | null;
+			try {
+				note = (await step.do("cover", COVER_STEP, () => this.drawCover(bookId, stamp))).note;
+			} catch (error) {
+				note = coverFailure(error);
+			}
+			await step.do("cover-done", () => this.finishCover(bookId, note));
+		};
+
+		if (task === "cover") {
+			await drawCover();
+			return;
+		}
 
 		try {
 			const { partCount } = await step.do("split", STEP, () => this.split(bookId));
@@ -64,6 +128,18 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 				return { failed: true };
 			});
 			throw error;
+		}
+
+		// The book is playable from here on. Its cover follows, and cannot undo that.
+		await drawCover();
+	}
+
+	/** The model for a job. Settings that cannot work will never work, so they stop the run. */
+	private model(job: Job): TextModel {
+		try {
+			return textModel(this.env, job);
+		} catch (error) {
+			rethrow(error);
 		}
 	}
 
@@ -138,9 +214,8 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 			.first<{ part_title: string | null; text: string; title: string; author: string | null; part_count: number }>();
 		if (!row) throw new NonRetryableError(`Part ${idx} is missing.`);
 
-		const model = this.env.MODEL_INGEST;
-		const { data, usage } = await chatJson<PartAnalysis>(this.env, {
-			model,
+		const model = this.model("ingest");
+		const { data, usage } = await model.json<PartAnalysis>({
 			maxTokens: 6000,
 			temperature: 0.2,
 			messages: partPrompt({
@@ -152,7 +227,7 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 				text: row.text,
 			}),
 		}).catch(rethrow);
-		await logUsage(this.env, { kind: "ingest-part", model, usage, bookId });
+		await logUsage(this.env, { kind: "ingest-part", model: model.model, usage, bookId });
 
 		const summary = asText(data.summary);
 		if (!summary) throw new Error(`The analysis of part ${idx + 1} came back without a summary.`);
@@ -195,9 +270,8 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 			.all<{ idx: number; title: string | null; summary: string | null; beats_json: string | null; characters_json: string | null }>();
 
 		const notes = parts.map((part) => parseJson<PartCharacterNote[]>(part.characters_json, []));
-		const model = this.env.MODEL_INGEST;
-		const { data, usage } = await chatJson<{ characters?: RawCastEntry[] }>(this.env, {
-			model,
+		const model = this.model("ingest");
+		const { data, usage } = await model.json<{ characters?: RawCastEntry[] }>({
 			maxTokens: 16000,
 			temperature: 0.2,
 			messages: castPrompt({
@@ -206,7 +280,7 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 				parts: parts.map((part, i) => ({ title: part.title, summary: part.summary ?? "", characters: notes[i] })),
 			}),
 		}).catch(rethrow);
-		await logUsage(this.env, { kind: "ingest-cast", model, usage, bookId });
+		await logUsage(this.env, { kind: "ingest-cast", model: model.model, usage, bookId });
 
 		const cast = buildCast(data.characters);
 		if (cast.length === 0) throw new Error("The cast list came back empty.");
@@ -277,9 +351,8 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 			.bind(bookId, firstStory.idx)
 			.first<{ text: string }>();
 
-		const model = this.env.MODEL_INGEST;
-		const { data, usage } = await chatJson<BookBible>(this.env, {
-			model,
+		const model = this.model("ingest");
+		const { data, usage } = await model.json<BookBible>({
 			maxTokens: 8000,
 			temperature: 0.3,
 			messages: biblePrompt({
@@ -289,7 +362,7 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 				openingSample: truncate(sampleRow?.text ?? "", 9000),
 			}),
 		}).catch(rethrow);
-		await logUsage(this.env, { kind: "ingest-bible", model, usage, bookId });
+		await logUsage(this.env, { kind: "ingest-bible", model: model.model, usage, bookId });
 
 		const plot = asText(data.plot_summary);
 		if (!plot) throw new Error("The story bible came back without a plot summary.");
@@ -315,6 +388,99 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 				Date.now(),
 				bookId,
 			)
+			.run();
+		return { ok: true };
+	}
+
+	// ------------------------------------------------------------------- cover
+	/**
+	 * Makes a cover picture and stores it. A drawing that cannot be used is a
+	 * result, not an error: the book carries on with its typeset cover and the
+	 * reason is shown to the admin. Only failures worth a retry are thrown.
+	 */
+	private async drawCover(bookId: string, stamp: number): Promise<CoverResult> {
+		const mode = coverArtMode(this.env);
+		if (mode === "off") return { cover: null, note: null };
+
+		const db = this.env.DB;
+		await db
+			.prepare(`UPDATE books SET stage = 'Drawing the cover', updated_at = ? WHERE id = ? AND status = 'ready'`)
+			.bind(Date.now(), bookId)
+			.run();
+
+		const book = await db
+			.prepare(`SELECT title, author, published_year, description, plot_summary, cover_key FROM books WHERE id = ?`)
+			.bind(bookId)
+			.first<{
+				title: string;
+				author: string | null;
+				published_year: string | null;
+				description: string | null;
+				plot_summary: string | null;
+				cover_key: string | null;
+			}>();
+		if (!book) throw new NonRetryableError("The book no longer exists.");
+		const { results: cast } = await db
+			.prepare(`SELECT name, profile_json FROM characters WHERE book_id = ? ORDER BY sort_order LIMIT 6`)
+			.bind(bookId)
+			.all<{ name: string; profile_json: string }>();
+
+		const brief: CoverBrief = {
+			title: book.title,
+			author: book.author,
+			publishedYear: book.published_year,
+			description: book.description,
+			plotSummary: book.plot_summary ? truncate(book.plot_summary, 2400) : null,
+			characters: cast
+				.map((member) => ({ name: member.name, appearance: asText(parseJson<{ appearance?: unknown }>(member.profile_json, {}).appearance) }))
+				.filter((member) => member.appearance !== "" && !/^not described\.?$/i.test(member.appearance))
+				.slice(0, 4),
+		};
+
+		let body: string | Uint8Array;
+		let contentType: string;
+		let extension: string;
+		if (mode === "svg") {
+			const model = this.model("cover");
+			let drawing: SanitizedSvg = { ok: false, reason: "No drawing was made." };
+			for (let attempt = 0; attempt < COVER_ATTEMPTS && !drawing.ok; attempt++) {
+				const { text, usage } = await model.text({ maxTokens: 12000, reasoning: coverReasoning(this.env), messages: coverPrompt(brief) }).catch(rethrow);
+				await logUsage(this.env, { kind: "ingest-cover", model: model.model, usage, bookId });
+				drawing = sanitizeSvg(text);
+			}
+			if (!drawing.ok) return { cover: null, note: `The cover could not be drawn: ${drawing.reason}` };
+			body = drawing.svg;
+			contentType = "image/svg+xml";
+			extension = "svg";
+		} else {
+			const image = resolveImageModel(this.env);
+			const picture = await generateImage(image, coverImagePrompt(brief)).catch(rethrow);
+			await logUsage(this.env, { kind: "cover-image", model: image.model, usage: { promptTokens: 0, cachedTokens: 0, completionTokens: 0 }, bookId });
+			body = picture.bytes;
+			contentType = picture.contentType;
+			extension = picture.extension;
+		}
+
+		const key = `books/${bookId}/cover-${stamp}.${extension}`;
+		await this.env.BUCKET.put(key, body, { httpMetadata: { contentType } });
+		const saved = await db.prepare(`UPDATE books SET cover_key = ?, updated_at = ? WHERE id = ?`).bind(key, Date.now(), bookId).run();
+		if (!saved.meta.changes) {
+			// The book was deleted while its cover was being drawn.
+			await this.env.BUCKET.delete(key);
+			throw new NonRetryableError("The book no longer exists.");
+		}
+		if (book.cover_key && book.cover_key !== key) await this.env.BUCKET.delete(book.cover_key);
+		return { cover: key, note: null };
+	}
+
+	/**
+	 * Ends the cover step. The book was ready throughout, so only the stage
+	 * changes, plus a note when no cover could be made (on a ready book `error`
+	 * holds at most that note).
+	 */
+	private async finishCover(bookId: string, note: string | null): Promise<{ ok: true }> {
+		await this.env.DB.prepare(`UPDATE books SET stage = NULL, error = ?, updated_at = ? WHERE id = ? AND status = 'ready'`)
+			.bind(note, Date.now(), bookId)
 			.run();
 		return { ok: true };
 	}

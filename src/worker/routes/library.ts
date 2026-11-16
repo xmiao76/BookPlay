@@ -20,6 +20,36 @@ libraryRoutes.get("/books/:id", async (c) => {
 	return c.json({ book });
 });
 
+/** What a stored cover may be served as, by file extension. */
+const COVER_TYPES: Record<string, string> = {
+	svg: "image/svg+xml",
+	png: "image/png",
+	jpg: "image/jpeg",
+	webp: "image/webp",
+};
+
+libraryRoutes.get("/books/:id/cover", async (c) => {
+	const row = await c.env.DB.prepare(`SELECT cover_key FROM books WHERE id = ? AND status = 'ready'`)
+		.bind(c.req.param("id"))
+		.first<{ cover_key: string | null }>();
+	const key = row?.cover_key ?? "";
+	const contentType = COVER_TYPES[key.slice(key.lastIndexOf(".") + 1)];
+	const object = contentType ? await c.env.BUCKET.get(key) : null;
+	if (!object) throw notFound("This book has no cover picture.");
+
+	return new Response(object.body, {
+		headers: {
+			"content-type": contentType,
+			// The address changes whenever the cover does (see coverUrl), so a cached copy never goes stale.
+			"cache-control": "private, max-age=31536000, immutable",
+			// Covers are shown through <img>, where a drawing cannot run or load anything.
+			// These make the same true if someone opens the address directly.
+			"content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+			"x-content-type-options": "nosniff",
+		},
+	});
+});
+
 // ---------------------------------------------------------------- personas
 const MAX_PERSONAS = 20;
 

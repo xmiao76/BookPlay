@@ -1,12 +1,20 @@
 # Local secrets for `npm run dev`. Copy this file to `.dev.vars` (ignored by git) and fill it in.
 # In production, set each secret with:  npx wrangler secret put <NAME>
 
-# DeepSeek API key (https://platform.deepseek.com/api_keys)
-DEEPSEEK_API_KEY=
+# Key of the model provider named in wrangler.jsonc (DeepSeek by default:
+# https://platform.deepseek.com/api_keys). The older name DEEPSEEK_API_KEY
+# still works for DeepSeek.
+LLM_API_KEY=
 
 # To try the app without spending tokens, run `npm run mock:llm` in another
 # terminal and uncomment the next line. Replies are canned placeholders.
-# DEEPSEEK_BASE_URL=http://127.0.0.1:8788
+# LLM_BASE_URL=http://127.0.0.1:8788
+
+# Other providers, a different provider per job, and image models for covers
+# are set the same way; see "Switching models" in README.md. Their keys are
+# secrets too, for example:
+# PLAY_API_KEY=
+# IMAGE_API_KEY=
 
 # Google OAuth "Web application" client (Google Cloud Console > APIs & Services > Credentials).
 # Authorized redirect URIs:
@@ -16,7 +24,6 @@ GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
 
 # Comma-separated Google emails that are always allowed in and are admins.
-# (Overrides the value in wrangler.jsonc while developing locally.)
 ADMIN_EMAILS=admin@bookplay.test
 
 # Enables the "Development sign-in" form. It only ever works on localhost;

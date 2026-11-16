@@ -30,10 +30,23 @@ export interface BookRow {
 	part_count: number;
 	plot_summary: string | null;
 	style_notes: string | null;
+	/** R2 key of the cover picture, when one has been made. */
+	cover_key: string | null;
 	source_key: string;
 	created_at: number;
+	updated_at: number;
 	in_progress?: number;
 	character_count?: number;
+}
+
+/**
+ * Address of a book's cover picture. The file name is part of it, so a new
+ * cover gets a new address and browsers can keep the old one cached for good.
+ */
+export function coverUrl(bookId: string, coverKey: string | null): string | null {
+	if (!coverKey) return null;
+	const file = coverKey.slice(coverKey.lastIndexOf("/") + 1);
+	return `/api/books/${encodeURIComponent(bookId)}/cover?v=${encodeURIComponent(file)}`;
 }
 
 export function toBookSummary(row: BookRow): BookSummary {
@@ -45,15 +58,21 @@ export function toBookSummary(row: BookRow): BookSummary {
 		publishedYear: row.published_year,
 		language: row.language,
 		wordCount: row.word_count,
+		coverUrl: coverUrl(row.id, row.cover_key),
 		inProgress: !!row.in_progress,
 	};
 }
 
-export function toAdminBook(row: BookRow): AdminBook {
+/** A cover being drawn for longer than this has died; stop showing it as busy. */
+export const STALE_STAGE_MS = 20 * 60 * 1000;
+
+export function toAdminBook(row: BookRow, now = Date.now()): AdminBook {
+	// A ready book only has a stage while its cover is being redrawn.
+	const abandoned = row.status === "ready" && row.stage !== null && now - row.updated_at > STALE_STAGE_MS;
 	return {
 		...toBookSummary(row),
 		status: row.status,
-		stage: row.stage,
+		stage: abandoned ? null : row.stage,
 		progress: row.progress,
 		error: row.error,
 		partCount: row.part_count,
@@ -86,7 +105,7 @@ export async function listAdminBooks(env: Bindings, userId: string): Promise<Adm
 	)
 		.bind(userId)
 		.all<BookRow>();
-	return results.map(toAdminBook);
+	return results.map((row) => toAdminBook(row));
 }
 
 export async function getAdminBook(env: Bindings, bookId: string, userId: string): Promise<AdminBook | null> {
