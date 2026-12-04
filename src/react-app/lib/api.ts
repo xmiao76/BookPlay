@@ -6,6 +6,7 @@ import type {
 	BookDetail,
 	BookSummary,
 	CreatePlaythroughRequest,
+	LeaderboardEntry,
 	Me,
 	ModelCheck,
 	ModelsReport,
@@ -142,6 +143,8 @@ export const api = {
 		json<{ books: BookSummary[] }>("GET", "/api/books", { signal }),
 	getBook: (id: string, signal?: AbortSignal) =>
 		json<{ book: BookDetail }>("GET", `/api/books/${seg(id)}`, { signal }),
+	leaderboard: (signal?: AbortSignal) =>
+		json<{ readers: LeaderboardEntry[] }>("GET", "/api/leaderboard", { signal }),
 
 	// --------------------------------------------------------- personas
 	listPersonas: (signal?: AbortSignal) =>

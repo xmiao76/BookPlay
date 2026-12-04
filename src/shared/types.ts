@@ -13,9 +13,13 @@
  *   POST   /api/auth/logout                  -> { ok: true }
  *   GET    /api/me                           -> { user: Me }
  *
+ *   The three /api/books routes and /api/leaderboard are public: they work
+ *   signed out (nothing is then "in progress", and no leaderboard row is yours).
+ *   Everything else below needs a signed-in user.
  *   GET    /api/books                        -> { books: BookSummary[] }
  *   GET    /api/books/:id                    -> { book: BookDetail }
  *   GET    /api/books/:id/cover              -> the cover picture (use BookSummary.coverUrl in <img>)
+ *   GET    /api/leaderboard                  -> { readers: LeaderboardEntry[] }  (top 100)
  *
  *   GET    /api/personas                     -> { personas: Persona[] }
  *   POST   /api/personas  {name,description} -> { persona: Persona }
@@ -68,6 +72,8 @@ export interface AuthConfig {
 	google: boolean;
 	/** The localhost-only development login is enabled. */
 	devLogin: boolean;
+	/** Any Google account may sign in. When false, only approved emails can. */
+	openSignIn: boolean;
 }
 
 // ----------------------------------------------------------------- books
@@ -100,6 +106,18 @@ export interface CharacterCard {
 
 export interface BookDetail extends BookSummary {
 	characters: CharacterCard[];
+}
+
+/** A reader who has finished at least one book in Book arc mode. */
+export interface LeaderboardEntry {
+	/** Tied readers share a rank: 1, 2, 2, 4. */
+	rank: number;
+	/** Partly hidden ("jo•••@gmail.com"), except on the signed-in reader's own row. */
+	email: string;
+	/** Different books finished; finishing the same book twice counts once. */
+	booksCompleted: number;
+	/** This row is the signed-in reader. */
+	isYou: boolean;
 }
 
 // ------------------------------------------------------------------ play

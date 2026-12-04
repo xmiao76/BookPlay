@@ -104,6 +104,17 @@ export function ItalicIcon(props: IconProps) {
 	);
 }
 
+/** A cup on a stand: the leaderboard. */
+export function TrophyIcon(props: IconProps) {
+	return (
+		<Icon {...props}>
+			<path d="M6.5 3.5h7v4a3.5 3.5 0 0 1-7 0v-4Z" />
+			<path d="M6.5 5H4.5a2 2 0 0 0 2 3M13.5 5h2a2 2 0 0 1-2 3" />
+			<path d="M10 11v3M8 14h4v2.5H8V14Z" />
+		</Icon>
+	);
+}
+
 /** A page with its left column marked: toggles the book panel. */
 export function PanelIcon(props: IconProps) {
 	return (

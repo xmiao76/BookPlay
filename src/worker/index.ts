@@ -8,6 +8,7 @@ import { authRoutes } from "./auth/routes";
 import type { AppEnv } from "./env";
 import { ApiFault } from "./lib/http";
 import { adminRoutes } from "./routes/admin";
+import { leaderboardRoutes } from "./routes/leaderboard";
 import { libraryRoutes } from "./routes/library";
 import { playthroughRoutes } from "./routes/playthroughs";
 
@@ -19,7 +20,11 @@ const api = new Hono<AppEnv>();
 // Auth first: it has the only routes that work without a session.
 api.route("/", authRoutes);
 api.route("/admin", adminRoutes);
+// The public routes (library, leaderboard) must stay above playthroughRoutes:
+// its use("*", requireUser) covers every /api path, and would answer a visitor
+// with 401 before a route registered after it was reached.
 api.route("/", libraryRoutes);
+api.route("/", leaderboardRoutes);
 api.route("/", playthroughRoutes);
 
 const app = new Hono<AppEnv>();

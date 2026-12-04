@@ -1,8 +1,9 @@
 import { useState, type FormEvent } from "react";
-import { Navigate, useSearchParams } from "react-router";
+import { Link, Navigate, useSearchParams } from "react-router";
 import { BookCover } from "../components/BookCover";
 import { Button } from "../components/Button";
 import { TextField } from "../components/Field";
+import { ArrowLeftIcon } from "../components/icons";
 import { Notice } from "../components/Notice";
 import { PageLoading } from "../components/Spinner";
 import { Wordmark } from "../components/Wordmark";
@@ -126,7 +127,9 @@ export function LoginPage() {
 					<Wordmark asLink={false} large />
 				</h1>
 				<p className="mx-auto mt-3 max-w-xs font-serif text-lg text-ink-soft italic text-pretty">
-					Step inside a book and play the story, one scene at a time.
+					{redirect.startsWith("/books/") || redirect.startsWith("/play/")
+						? "Sign in to start your story."
+						: "Step inside a book and play the story, one scene at a time."}
 				</p>
 
 				<div className="mt-9 flex flex-col gap-4">
@@ -162,9 +165,20 @@ export function LoginPage() {
 					)}
 				</div>
 
-				<p className="mt-10 font-sans text-xs text-ink-faint">
-					Access is by invitation. Stories are written by an AI narrator.
+				<p className="mt-10 font-sans text-xs text-ink-faint text-pretty">
+					{config?.openSignIn
+						? "Sign in with your Google account to start reading. Your place in every story is saved."
+						: "Access is by invitation."}{" "}
+					Stories are written by an AI narrator. Finish a book and a partly hidden version of your email
+					(like jo•••@gmail.com) appears on the public leaderboard.
 				</p>
+				<Link
+					to="/"
+					className="mt-5 inline-flex items-center gap-1.5 rounded-md font-sans text-sm text-ink-faint hover:text-ink"
+				>
+					<ArrowLeftIcon className="size-4" />
+					Back to the library
+				</Link>
 			</div>
 		</main>
 	);

@@ -10,6 +10,7 @@ import type {
 	StoryMode,
 } from "../../shared/types";
 import type { Bindings } from "../env";
+import type { CompletedReader } from "../lib/leaderboard";
 import { clamp, parseJson, truncate } from "../lib/util";
 import type { CastMember, CharacterProfile } from "../story/types";
 
@@ -83,7 +84,8 @@ export function toAdminBook(row: BookRow, now = Date.now()): AdminBook {
 
 const IN_PROGRESS = `EXISTS (SELECT 1 FROM playthroughs p WHERE p.book_id = b.id AND p.user_id = ?1 AND p.status = 'active') AS in_progress`;
 
-export async function listReadyBooks(env: Bindings, userId: string): Promise<BookSummary[]> {
+/** `userId` null (signed out): every book shows as not in progress. */
+export async function listReadyBooks(env: Bindings, userId: string | null): Promise<BookSummary[]> {
 	const { results } = await env.DB.prepare(
 		`SELECT b.*, ${IN_PROGRESS} FROM books b WHERE b.status = 'ready' ORDER BY b.title COLLATE NOCASE`,
 	)
@@ -92,7 +94,7 @@ export async function listReadyBooks(env: Bindings, userId: string): Promise<Boo
 	return results.map(toBookSummary);
 }
 
-export async function getReadyBook(env: Bindings, bookId: string, userId: string): Promise<BookRow | null> {
+export async function getReadyBook(env: Bindings, bookId: string, userId: string | null): Promise<BookRow | null> {
 	return env.DB.prepare(`SELECT b.*, ${IN_PROGRESS} FROM books b WHERE b.id = ?2 AND b.status = 'ready'`)
 		.bind(userId, bookId)
 		.first<BookRow>();
@@ -224,6 +226,27 @@ export function toPlaythroughSummary(row: PlaythroughRow): PlaythroughSummary {
 
 export async function getPlaythrough(env: Bindings, id: string): Promise<PlaythroughRow | null> {
 	return env.DB.prepare(`${PLAYTHROUGH_SELECT} WHERE pt.id = ?`).bind(id).first<PlaythroughRow>();
+}
+
+// ------------------------------------------------------------- leaderboard
+/**
+ * Every reader who has finished at least one book, with how many different
+ * books and when they finished the last of them. Only Book arc stories can
+ * finish. A finished story takes no more turns, so its last message marks when
+ * it ended; for a book finished twice, the first finish counts.
+ */
+export async function listCompletedReaders(env: Bindings): Promise<CompletedReader[]> {
+	const { results } = await env.DB.prepare(
+		`WITH finished AS (
+		   SELECT user_id, book_id, MIN(last_message_at) AS finished_at
+		   FROM playthroughs WHERE status = 'completed'
+		   GROUP BY user_id, book_id
+		 )
+		 SELECT u.id AS user_id, u.email AS email, COUNT(*) AS books, MAX(f.finished_at) AS reached_at
+		 FROM finished f JOIN users u ON u.id = f.user_id
+		 GROUP BY u.id, u.email`,
+	).all<{ user_id: string; email: string; books: number; reached_at: number }>();
+	return results.map((row) => ({ userId: row.user_id, email: row.email, books: row.books, reachedAt: row.reached_at }));
 }
 
 // ---------------------------------------------------------------- messages

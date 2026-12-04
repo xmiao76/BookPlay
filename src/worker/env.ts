@@ -17,6 +17,8 @@ export interface Bindings extends JobSettings {
 	PLAYTHROUGH: DurableObjectNamespace;
 
 	APP_NAME: string;
+	/** "open": any Google account may sign in. Otherwise (or unset): approved emails only. */
+	SIGN_IN?: string;
 
 	// ---- Models (see src/worker/llm/config.ts for how these combine) ----
 	/** "openai" (default) or "anthropic": the wire protocol of the default provider. */
@@ -62,5 +64,6 @@ export interface Bindings extends JobSettings {
 
 export type AppEnv = {
 	Bindings: Bindings;
-	Variables: { user: Me };
+	/** `user` is set by requireUser/requireAdmin; `viewer` by optionalUser (null when signed out). */
+	Variables: { user: Me; viewer: Me | null };
 };

@@ -1,19 +1,28 @@
-/** Library and persona routes: what every signed-in user can read. */
+/**
+ * Library and persona routes.
+ *
+ * The library is public, so that visitors can browse before signing in: the
+ * book list, a book's page and its cover need no account. A signed-in reader
+ * also gets their "in progress" marks. Personas belong to an account.
+ */
 import { Hono } from "hono";
 import type { BookDetail, Persona } from "../../shared/types";
-import { requireUser } from "../auth/session";
+import { optionalUser, requireUser } from "../auth/session";
 import { getReadyBook, listReadyBooks, loadCast, toBookSummary, toCharacterCard } from "../db/queries";
 import type { AppEnv } from "../env";
 import { badRequest, notFound, readJson } from "../lib/http";
 import { newId, now } from "../lib/util";
 
 export const libraryRoutes = new Hono<AppEnv>();
-libraryRoutes.use("*", requireUser);
+libraryRoutes.use("/books", optionalUser);
+libraryRoutes.use("/books/*", optionalUser);
+libraryRoutes.use("/personas", requireUser);
+libraryRoutes.use("/personas/*", requireUser);
 
-libraryRoutes.get("/books", async (c) => c.json({ books: await listReadyBooks(c.env, c.var.user.id) }));
+libraryRoutes.get("/books", async (c) => c.json({ books: await listReadyBooks(c.env, c.var.viewer?.id ?? null) }));
 
 libraryRoutes.get("/books/:id", async (c) => {
-	const row = await getReadyBook(c.env, c.req.param("id"), c.var.user.id);
+	const row = await getReadyBook(c.env, c.req.param("id"), c.var.viewer?.id ?? null);
 	if (!row) throw notFound("That book is not in the library.");
 	const cast = await loadCast(c.env, row.id);
 	const book: BookDetail = { ...toBookSummary(row), characters: cast.map(toCharacterCard) };
@@ -40,8 +49,9 @@ libraryRoutes.get("/books/:id/cover", async (c) => {
 	return new Response(object.body, {
 		headers: {
 			"content-type": contentType,
-			// The address changes whenever the cover does (see coverUrl), so a cached copy never goes stale.
-			"cache-control": "private, max-age=31536000, immutable",
+			// The address changes whenever the cover does (see coverUrl), so a cached copy
+			// never goes stale. Covers are public, like the library itself.
+			"cache-control": "public, max-age=31536000, immutable",
 			// Covers are shown through <img>, where a drawing cannot run or load anything.
 			// These make the same true if someone opens the address directly.
 			"content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",

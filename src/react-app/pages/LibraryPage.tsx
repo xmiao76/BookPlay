@@ -1,16 +1,17 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import type { BookSummary } from "../../shared/types";
 import { AppShell } from "../components/AppShell";
 import { BookCover } from "../components/BookCover";
 import { Button, ButtonLink } from "../components/Button";
-import { SearchIcon } from "../components/icons";
+import { SearchIcon, TrophyIcon } from "../components/icons";
 import { EmptyState, Notice } from "../components/Notice";
 import { PageLoading } from "../components/Spinner";
 import { TabPanel, Tabs, type TabItem } from "../components/Tabs";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth-context";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
+import { signInPath } from "../lib/format";
 import { useLoad } from "../lib/useLoad";
 
 type Filter = "all" | "progress";
@@ -53,13 +54,24 @@ function BookTile({ book, resume }: { book: BookSummary; resume: boolean }) {
 	);
 }
 
+/** The book grid: a tab panel under the filter for readers, a plain section for visitors. */
+function Shelf({ filtered, filter, children }: { filtered: boolean; filter: Filter; children: ReactNode }) {
+	if (!filtered) return <div className="mt-8">{children}</div>;
+	return (
+		<TabPanel idBase="library" id={filter} className="mt-8">
+			{children}
+		</TabPanel>
+	);
+}
+
 export function LibraryPage() {
 	const { user } = useAuth();
-	const library = useLoad("books", (signal) => api.listBooks(signal));
+	// Keyed by who is signed in: the "in progress" marks are per reader.
+	const library = useLoad(`books:${user?.id ?? "guest"}`, (signal) => api.listBooks(signal));
 	// The filter lives in the URL so the browser's back button returns to the
-	// same shelf instead of resetting to "All books".
+	// same shelf instead of resetting to "All books". Visitors have nothing in progress.
 	const [params, setParams] = useSearchParams();
-	const filter: Filter = params.get("show") === "progress" ? "progress" : "all";
+	const filter: Filter = user && params.get("show") === "progress" ? "progress" : "all";
 	const setFilter = (next: Filter) =>
 		setParams(next === "all" ? {} : { show: next }, { replace: true });
 	const [search, setSearch] = useState("");
@@ -77,11 +89,29 @@ export function LibraryPage() {
 
 	return (
 		<AppShell>
-			<div className="max-w-2xl">
-				<h1 className="font-serif text-4xl tracking-tight sm:text-5xl">Library</h1>
-				<p className="mt-2 font-serif text-lg text-ink-soft italic">
-					Pick a book, choose who you'll be, and step inside.
-				</p>
+			<div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+				<div className="max-w-2xl">
+					<h1 className="font-serif text-4xl tracking-tight sm:text-5xl">Library</h1>
+					<p className="mt-2 font-serif text-lg text-ink-soft italic">
+						Pick a book, choose who you'll be, and step inside.
+					</p>
+					{user ? null : (
+						<p className="mt-3 font-sans text-sm text-ink-soft">
+							Browse as long as you like.{" "}
+							<Link
+								to={signInPath("/")}
+								className="font-medium text-forest underline decoration-forest/40 underline-offset-4 hover:decoration-forest"
+							>
+								Sign in with Google
+							</Link>{" "}
+							when you're ready to play, and your place in every story is kept.
+						</p>
+					)}
+				</div>
+				<ButtonLink to="/leaderboard" size="sm" className="self-start sm:mt-3">
+					<TrophyIcon className="size-4" />
+					Leaderboard
+				</ButtonLink>
 			</div>
 
 			{library.loading ? (
@@ -118,14 +148,16 @@ export function LibraryPage() {
 			) : (
 				<>
 					<div className="mt-8 flex flex-wrap items-center justify-between gap-3">
-						<Tabs
-							label="Filter books"
-							idBase="library"
-							variant="pill"
-							tabs={tabs}
-							value={filter}
-							onChange={setFilter}
-						/>
+						{user ? (
+							<Tabs
+								label="Filter books"
+								idBase="library"
+								variant="pill"
+								tabs={tabs}
+								value={filter}
+								onChange={setFilter}
+							/>
+						) : null}
 						<div className="relative w-full sm:w-72">
 							<SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-faint" />
 							<input
@@ -139,7 +171,7 @@ export function LibraryPage() {
 						</div>
 					</div>
 
-					<TabPanel idBase="library" id={filter} className="mt-8">
+					<Shelf filtered={!!user} filter={filter}>
 						{shown.length === 0 ? (
 							query !== "" ? (
 								<EmptyState
@@ -164,7 +196,7 @@ export function LibraryPage() {
 								))}
 							</ul>
 						)}
-					</TabPanel>
+					</Shelf>
 				</>
 			)}
 		</AppShell>

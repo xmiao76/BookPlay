@@ -1,17 +1,20 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link, useLocation, useNavigate } from "react-router";
 import { api, toApiError } from "../lib/api";
 import { useAuth } from "../lib/auth-context";
+import { signInPath } from "../lib/format";
 import { Avatar } from "./Avatar";
+import { ButtonLink } from "./Button";
 import { ChevronDownIcon } from "./icons";
 
 const ITEM =
 	"block w-full rounded-md px-3 py-2 text-left font-sans text-sm text-ink hover:bg-ink/5 disabled:opacity-50";
 
-/** Header control: who is signed in, the Admin link for admins, and Sign out. */
+/** Header control: Sign in for visitors; for readers, who is signed in, the Admin link for admins, and Sign out. */
 export function UserMenu() {
 	const { user, setUser } = useAuth();
 	const navigate = useNavigate();
+	const location = useLocation();
 	const [open, setOpen] = useState(false);
 	const [signingOut, setSigningOut] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -38,7 +41,14 @@ export function UserMenu() {
 		};
 	}, [open]);
 
-	if (!user) return null;
+	if (!user) {
+		// Visitors browse freely; signing in brings them back to the same page.
+		return (
+			<ButtonLink to={signInPath(`${location.pathname}${location.search}`)} size="sm" variant="primary">
+				Sign in
+			</ButtonLink>
+		);
+	}
 
 	async function signOut() {
 		setSigningOut(true);
@@ -50,7 +60,8 @@ export function UserMenu() {
 			setSigningOut(false);
 			return;
 		}
-		navigate("/login", { replace: true });
+		// Back to the library, which anyone may browse.
+		navigate("/", { replace: true });
 		setUser(null);
 	}
 

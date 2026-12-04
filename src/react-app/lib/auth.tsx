@@ -7,6 +7,7 @@ import { Notice } from "../components/Notice";
 import { PageLoading } from "../components/Spinner";
 import { ApiRequestError, api, setUnauthorizedHandler, toApiError } from "./api";
 import { AuthContext, useAuth, type AuthContextValue } from "./auth-context";
+import { signInPath } from "./format";
 
 interface Session {
 	status: "loading" | "ready" | "error";
@@ -54,8 +55,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 		return () => controller.abort();
 	}, [attempt]);
 
-	// A 401 from any later call means the session ended: drop the user so that
-	// <RequireAuth> sends them to the login page.
+	// A 401 from any later call means the session ended: drop the user, so public
+	// pages show their signed-out version and <RequireAuth> sends them to sign in.
 	useEffect(() => {
 		setUnauthorizedHandler(() => {
 			setSession((current) => (current.user ? { ...current, user: null } : current));
@@ -99,18 +100,22 @@ function SessionError({ message, onRetry }: { message: string | null; onRetry: (
 	);
 }
 
-/** Route guard: renders the nested routes for a signed-in user, otherwise sends them to /login. */
-export function RequireAuth() {
-	const { status, user, error, reload } = useAuth();
-	const location = useLocation();
-
+/**
+ * Renders the nested routes once it is known whether anyone is signed in, so a
+ * public page never flashes its signed-out version for a signed-in reader.
+ */
+export function SessionReady() {
+	const { status, error, reload } = useAuth();
 	if (status === "loading") return <PageLoading fullScreen label="Opening the reading room…" />;
 	if (status === "error") return <SessionError message={error} onRetry={reload} />;
-	if (!user) {
-		const here = `${location.pathname}${location.search}`;
-		const target = here === "/" ? "/login" : `/login?redirect=${encodeURIComponent(here)}`;
-		return <Navigate to={target} replace />;
-	}
+	return <Outlet />;
+}
+
+/** Route guard for pages that need an account: sends a signed-out visitor to sign in, then back. */
+export function RequireAuth() {
+	const { user } = useAuth();
+	const location = useLocation();
+	if (!user) return <Navigate to={signInPath(`${location.pathname}${location.search}`)} replace />;
 	return <Outlet />;
 }
 

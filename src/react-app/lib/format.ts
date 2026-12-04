@@ -73,6 +73,12 @@ export function bookByline(author: string | null, publishedYear: string | null):
 	return parts.join(" · ");
 }
 
+/** The sign-in page, set to come back to `returnTo` (a same-site path) afterwards. */
+export function signInPath(returnTo: string): string {
+	const target = safeRedirect(returnTo);
+	return target === "/" ? "/login" : `/login?redirect=${encodeURIComponent(target)}`;
+}
+
 /** Only same-site paths are accepted as post-login destinations. */
 export function safeRedirect(raw: string | null): string {
 	if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.startsWith("/\\")) return "/";

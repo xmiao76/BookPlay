@@ -29,6 +29,11 @@
 	"vars": {
 		"APP_NAME": "BookPlay",
 
+		// Who may sign in. "open": any Google account. "approved": only the
+		// emails in ADMIN_EMAILS and on the allowlist (Admin -> Access). Leaving
+		// it out means "approved". The library itself is public either way.
+		"SIGN_IN": "open",
+
 		// Which AI models do the work. See "Switching models" in README.md for
 		// other providers, per-job providers (PLAY_*, INGEST_*, COVER_*) and
 		// image models. The Admin page shows what is in force.

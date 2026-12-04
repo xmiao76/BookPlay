@@ -1,4 +1,4 @@
-/** Sessions, the email allowlist, and the middleware that guards the API. */
+/** Sessions, who may sign in, and the middleware that guards the API. */
 import type { Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { createMiddleware } from "hono/factory";
@@ -10,13 +10,19 @@ import { newId, now, parseEmailList, randomToken, sha256Hex } from "../lib/util"
 const SESSION_COOKIE = "bp_session";
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-export const isAdminEmail = (env: Bindings, email: string): boolean =>
+export const isAdminEmail = (env: Pick<Bindings, "ADMIN_EMAILS">, email: string): boolean =>
 	parseEmailList(env.ADMIN_EMAILS).includes(email.toLowerCase());
 
-/** Admins are always allowed; everyone else must be on the allowlist. */
-export async function isAllowedEmail(env: Bindings, email: string): Promise<boolean> {
+/**
+ * SIGN_IN "open": any Google account may sign in. Anything else, including an
+ * unset value, means approved emails only, so a missing setting never opens the site.
+ */
+export const openSignIn = (env: Pick<Bindings, "SIGN_IN">): boolean => env.SIGN_IN?.trim().toLowerCase() === "open";
+
+/** With open sign-in everyone is allowed; otherwise admins and the allowlist. */
+export async function isAllowedEmail(env: Pick<Bindings, "ADMIN_EMAILS" | "SIGN_IN" | "DB">, email: string): Promise<boolean> {
 	const normalized = email.toLowerCase();
-	if (isAdminEmail(env, normalized)) return true;
+	if (openSignIn(env) || isAdminEmail(env, normalized)) return true;
 	const row = await env.DB.prepare(`SELECT 1 AS ok FROM allowed_emails WHERE email = ?`).bind(normalized).first();
 	return !!row;
 }
@@ -91,7 +97,7 @@ async function loadUser(c: Context<AppEnv>): Promise<Me | null> {
 
 	// Role and access follow the current configuration, not what was true at sign-in.
 	const admin = isAdminEmail(c.env, row.email);
-	if (!admin && !row.allowed) return null;
+	if (!admin && !row.allowed && !openSignIn(c.env)) return null;
 	return { id: row.id, email: row.email, name: row.name, avatarUrl: row.avatar_url, role: admin ? "admin" : "user" };
 }
 
@@ -99,6 +105,12 @@ export const requireUser = createMiddleware<AppEnv>(async (c, next) => {
 	const user = await loadUser(c);
 	if (!user) throw new ApiFault(401, "Please sign in.");
 	c.set("user", user);
+	await next();
+});
+
+/** For pages anyone may see: notes who is signed in, if anyone, without requiring it. */
+export const optionalUser = createMiddleware<AppEnv>(async (c, next) => {
+	c.set("viewer", await loadUser(c));
 	await next();
 });
 

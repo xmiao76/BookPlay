@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { useNavigate } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import type {
 	BookDetail,
 	CharacterCard,
@@ -8,6 +8,8 @@ import type {
 	StoryMode,
 } from "../../../shared/types";
 import { api, toApiError } from "../../lib/api";
+import { useAuth } from "../../lib/auth-context";
+import { signInPath } from "../../lib/format";
 import { useLoad } from "../../lib/useLoad";
 import { Avatar } from "../Avatar";
 import { Button } from "../Button";
@@ -73,12 +75,26 @@ function CharacterTile({
 	);
 }
 
-/** The "Play" tab: choose who to be and how the story runs, then begin. */
+/**
+ * The "Play" tab: choose who to be and how the story runs, then begin.
+ *
+ * Visitors can make every choice; beginning sends them to sign in and back
+ * here, with `as` (the character) and `mode` in the address so their choices
+ * are still selected when they return.
+ */
 export function PlaySetup({ book }: { book: BookDetail }) {
 	const navigate = useNavigate();
-	const personas = useLoad("personas", (signal) => api.listPersonas(signal));
-	const [selection, setSelection] = useState<Selection>(null);
-	const [mode, setMode] = useState<StoryMode>("arc");
+	const { user } = useAuth();
+	const [params] = useSearchParams();
+	// Personas belong to an account: a visitor has none, and nothing is fetched.
+	const personas = useLoad(`personas:${user?.id ?? "guest"}`, (signal) =>
+		user ? api.listPersonas(signal) : Promise.resolve({ personas: [] }),
+	);
+	const [selection, setSelection] = useState<Selection>(() => {
+		const chosen = params.get("as");
+		return chosen && book.characters.some((c) => c.id === chosen) ? { kind: "character", id: chosen } : null;
+	});
+	const [mode, setMode] = useState<StoryMode>(() => (params.get("mode") === "sandbox" ? "sandbox" : "arc"));
 	const [dialogOpen, setDialogOpen] = useState(false);
 	const [starting, setStarting] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -100,6 +116,14 @@ export function PlaySetup({ book }: { book: BookDetail }) {
 	}
 
 	async function begin() {
+		if (!user) {
+			// Only book characters can be carried through sign-in; personas need an account first.
+			const back = character
+				? `/books/${book.id}?as=${encodeURIComponent(character.id)}&mode=${mode}`
+				: `/books/${book.id}`;
+			navigate(signInPath(back));
+			return;
+		}
 		let request: CreatePlaythroughRequest;
 		if (character) request = { bookId: book.id, characterId: character.id, mode };
 		else if (persona) request = { bookId: book.id, personaId: persona.id, mode };
@@ -124,7 +148,7 @@ export function PlaySetup({ book }: { book: BookDetail }) {
 						type="button"
 						aria-haspopup="dialog"
 						aria-pressed={persona !== null}
-						onClick={() => setDialogOpen(true)}
+						onClick={() => (user ? setDialogOpen(true) : navigate(signInPath(`/books/${book.id}`)))}
 						className={`${TILE} ${persona ? TILE_SELECTED : "border-dashed border-line-strong hover:border-ink-faint"}`}
 					>
 						{persona ? (
@@ -142,7 +166,7 @@ export function PlaySetup({ book }: { book: BookDetail }) {
 								{persona ? persona.name : "Persona"}
 							</span>
 							<span className="block truncate font-sans text-xs text-ink-faint">
-								{persona ? "Your persona · Change" : "A character of your own"}
+								{persona ? "Your persona · Change" : user ? "A character of your own" : "Sign in to create your own"}
 							</span>
 						</span>
 						{persona ? <SelectedMark /> : null}
@@ -229,10 +253,14 @@ export function PlaySetup({ book }: { book: BookDetail }) {
 						busy={starting}
 						onClick={begin}
 					>
-						Begin
+						{user ? "Begin" : "Sign in to begin"}
 					</Button>
 					{!ready ? (
 						<p className="font-sans text-sm text-ink-faint">Choose who you'll play to begin.</p>
+					) : !user ? (
+						<p className="font-sans text-sm text-ink-faint">
+							Sign in with Google and you'll come straight back here to start.
+						</p>
 					) : null}
 				</div>
 			</div>

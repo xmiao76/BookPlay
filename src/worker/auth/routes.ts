@@ -12,7 +12,7 @@ import type { AuthConfig } from "../../shared/types";
 import type { AppEnv } from "../env";
 import { ApiFault, badRequest, readJson } from "../lib/http";
 import { base64UrlDecode, now, randomToken, sha256Base64Url } from "../lib/util";
-import { createSession, destroySession, isAdminEmail, isAllowedEmail, requireUser, upsertUser } from "./session";
+import { createSession, destroySession, isAdminEmail, isAllowedEmail, openSignIn, requireUser, upsertUser } from "./session";
 
 const OAUTH_COOKIE = "bp_oauth";
 const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -58,6 +58,7 @@ authRoutes.get("/auth/config", (c) => {
 		appName: c.env.APP_NAME,
 		google: !!(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET),
 		devLogin: c.env.DEV_LOGIN === "1" && isLocalhost(c.req.url),
+		openSignIn: openSignIn(c.env),
 	};
 	return c.json(config);
 });

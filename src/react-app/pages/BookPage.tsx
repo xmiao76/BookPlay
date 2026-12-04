@@ -5,21 +5,43 @@ import { PlaythroughList } from "../components/book/PlaythroughList";
 import { BookCover } from "../components/BookCover";
 import { Button, ButtonLink } from "../components/Button";
 import { ArrowLeftIcon } from "../components/icons";
-import { Notice } from "../components/Notice";
+import { EmptyState, Notice } from "../components/Notice";
 import { PageLoading } from "../components/Spinner";
 import { TabPanel, Tabs, type TabItem } from "../components/Tabs";
 import { api } from "../lib/api";
-import { bookByline } from "../lib/format";
+import { useAuth } from "../lib/auth-context";
+import { bookByline, signInPath } from "../lib/format";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
 import { useLoad } from "../lib/useLoad";
 
 type BookTab = "play" | "playthroughs";
 
+/** What a visitor sees on the "Your playthroughs" tab. */
+function SignInForPlaythroughs({ bookId }: { bookId: string }) {
+	return (
+		<EmptyState
+			title="Sign in to see your stories"
+			action={
+				<ButtonLink to={signInPath(`/books/${bookId}?tab=playthroughs`)} variant="primary">
+					Sign in with Google
+				</ButtonLink>
+			}
+		>
+			Every story you start is kept here, so you can pick it up where you left off.
+		</EmptyState>
+	);
+}
+
+/** Anyone may look at a book; starting or continuing a story needs an account. */
 export function BookPage() {
 	const { id = "" } = useParams();
+	const { user } = useAuth();
 	const [params, setParams] = useSearchParams();
 	const detail = useLoad(`book:${id}`, (signal) => api.getBook(id, signal));
-	const runs = useLoad(`playthroughs:${id}`, (signal) => api.listPlaythroughs(id, signal));
+	// Playthroughs belong to an account: a visitor has none, and nothing is fetched.
+	const runs = useLoad(`playthroughs:${id}:${user?.id ?? "guest"}`, (signal) =>
+		user ? api.listPlaythroughs(id, signal) : Promise.resolve({ playthroughs: [] }),
+	);
 	const book = detail.data?.book ?? null;
 	useDocumentTitle(book?.title ?? null);
 
@@ -31,7 +53,7 @@ export function BookPage() {
 
 	const tabs: TabItem<BookTab>[] = [
 		{ id: "play", label: "Play" },
-		{ id: "playthroughs", label: "Your playthroughs", count: runs.data?.playthroughs.length },
+		{ id: "playthroughs", label: "Your playthroughs", count: user ? runs.data?.playthroughs.length : undefined },
 	];
 
 	return (
@@ -104,8 +126,10 @@ export function BookPage() {
 						<TabPanel idBase="book" id={tab} className="pt-7">
 							{tab === "play" ? (
 								<PlaySetup book={book} />
-							) : (
+							) : user ? (
 								<PlaythroughList runs={runs} onStartNew={() => setTab("play")} />
+							) : (
+								<SignInForPlaythroughs bookId={book.id} />
 							)}
 						</TabPanel>
 					</div>

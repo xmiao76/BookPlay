@@ -1,6 +1,9 @@
 # BookPlay
 
-Turn a plain-text book into a story you can play. A signed-in reader picks a book, picks a character (or brings their own persona), and plays the story turn by turn: an AI narrator sets each scene and the book's characters answer in their own voices.
+Turn a plain-text book into a story you can play. A reader picks a book, picks a character (or brings their own persona), and plays the story turn by turn: an AI narrator sets each scene and the book's characters answer in their own voices.
+
+- **The library is public.** Anyone can browse the books, their covers and characters. Signing in with Google is asked for only when someone starts or continues a story, and for the admin page.
+- **Leaderboard** (`/leaderboard`, linked from the library): readers ranked by how many different books they have finished in Book arc mode. It is public, so emails are partly hidden (`jo•••@gmail.com`) by the server; a signed-in reader sees their own row in full.
 
 - **Book arc** follows the book's plot. The engine tracks story beats, nudges the story on when it stalls, and answers detours in-world.
 - **Go off script** keeps the world and cast but lets the player lead.
@@ -18,7 +21,7 @@ Turn a plain-text book into a story you can play. A signed-in reader picks a boo
 | Book processing | Cloudflare Workflow `IngestBookWorkflow` |
 | Play turns | Durable Object `PlaythroughDO`, one per playthrough |
 | AI | Set in `wrangler.jsonc`. By default DeepSeek's `deepseek-flash` for play, book processing and covers |
-| Sign-in | Google OAuth, restricted to an email allowlist |
+| Sign-in | Google OAuth; any Google account, or approved emails only (`SIGN_IN`) |
 
 Source layout:
 
@@ -91,7 +94,16 @@ In Google Cloud Console → APIs & Services → Credentials, create an OAuth cli
 - `http://localhost:5173/api/auth/google/callback`
 - `https://<your-domain>/api/auth/google/callback`
 
-Only emails in `ADMIN_EMAILS` or on the allowlist (Admin → Access) can sign in. Never set `DEV_LOGIN` in production; it is ignored anywhere but localhost regardless.
+Who may sign in is the `SIGN_IN` setting in `wrangler.jsonc`:
+
+- `"open"` (as shipped): any Google account. The first sign-in creates the reader's account.
+- `"approved"`, or no setting at all: only emails in `ADMIN_EMAILS` or on the allowlist (Admin → Access).
+
+Either way the library, book pages and covers are public; reading a story needs an account, and the admin page needs an email in `ADMIN_EMAILS`.
+
+For `"open"` to work for everyone, the Google OAuth consent screen must be published: while it is in **Testing**, only the test users listed there can sign in. Set it to **In production** under APIs & Services → OAuth consent screen. The site asks only for basic email and profile access.
+
+Never set `DEV_LOGIN` in production; it is ignored anywhere but localhost regardless.
 
 ## How a book becomes playable
 
