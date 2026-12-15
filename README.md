@@ -2,6 +2,20 @@
 
 Turn a plain-text book into a story you can play. A reader picks a book, picks a character (or brings their own persona), and plays the story turn by turn: an AI narrator sets each scene and the book's characters answer in their own voices.
 
+**Live site:** https://bookplay.xmiao76.workers.dev
+
+## About
+
+BookPlay is inspired by the [Books](https://labs.character.ai/books) feature of Character.ai Labs. Character.ai offers only a limited number of books, so I built this application, where any English plain-text ebook can be uploaded and turned into a book you can play.
+
+Everyone is welcome to sign in with a Google account to read and play these books.
+
+Please contact me if you would like me to upload new books for you, or if you would like to become a book admin and upload your own books to play with. My email address is xmiao76@gmail.com.
+
+Thank you.
+
+## Features
+
 - **The library is public.** Anyone can browse the books, their covers and characters. Signing in with Google is asked for only when someone starts or continues a story, and for the admin page.
 - **Leaderboard** (`/leaderboard`, linked from the library): readers ranked by how many different books they have finished in Book arc mode. It is public, so emails are partly hidden (`jo•••@gmail.com`) by the server; a signed-in reader sees their own row in full.
 
