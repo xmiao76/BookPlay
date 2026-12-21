@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { safeRedirect, signInPath } from "./format";
+import { formatReadingTime, formatSessionTime, safeRedirect, signInPath } from "./format";
+
+describe("reading durations", () => {
+	it("keeps seconds on the session clock and shows whole hours and minutes on the board", () => {
+		expect(formatSessionTime(5)).toBe("00:05");
+		expect(formatSessionTime(3672)).toBe("1:01:12");
+		expect([0, 30, 60, 3599, 3600, 90_120].map(formatReadingTime))
+			.toEqual(["0m", "<1m", "1m", "59m", "1h 00m", "25h 02m"]);
+	});
+});
 
 describe("signInPath", () => {
 	it("comes back to the page the visitor was on", () => {

@@ -28,6 +28,7 @@
  *   POST   /api/playthroughs  CreatePlaythroughRequest -> { playthrough: PlaythroughSummary }
  *   GET    /api/playthroughs?bookId=         -> { playthroughs: PlaythroughSummary[] }
  *   GET    /api/playthroughs/:id             -> PlaythroughDetail
+ *   POST   /api/playthroughs/:id/reading-time ReadingReport -> 204
  *   POST   /api/playthroughs/:id/turns  TurnRequest -> text/event-stream of TurnEvent
  *                                               (409 if a turn is already being written)
  *   GET    /api/playthroughs/:id/stream      -> text/event-stream of TurnEvent for the turn
@@ -74,6 +75,20 @@ export interface AuthConfig {
 	devLogin: boolean;
 	/** Any Google account may sign in. When false, only approved emails can. */
 	openSignIn: boolean;
+	reading: ReadingSettings;
+}
+
+export interface ReadingSettings {
+	idleTimeoutSeconds: number;
+	syncIntervalSeconds: number;
+}
+
+/** One continuous foreground interval on the server's clock. Never includes input or story text. */
+export interface ReadingReport {
+	from: number;
+	to: number;
+	/** Zero on pause. Otherwise the deadline if no more activity occurs. */
+	idleAt: number;
 }
 
 // ----------------------------------------------------------------- books
@@ -116,6 +131,8 @@ export interface LeaderboardEntry {
 	email: string;
 	/** Different books finished; finishing the same book twice counts once. */
 	booksCompleted: number;
+	/** Time across both modes since tracking began. */
+	readingSeconds: number;
 	/** This row is the signed-in reader. */
 	isYou: boolean;
 }
@@ -171,6 +188,8 @@ export interface Message {
 }
 
 export interface PlaythroughDetail {
+	/** Anchor the reading timer independently of the reader's system clock. */
+	serverTime: number;
 	playthrough: PlaythroughSummary;
 	book: BookSummary;
 	messages: Message[];

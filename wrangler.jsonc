@@ -34,6 +34,10 @@
 		// it out means "approved". The library itself is public either way.
 		"SIGN_IN": "open",
 
+		// Foreground reading timer, in seconds. Save on pause and close as well.
+		"READING_IDLE_TIMEOUT_SECONDS": 120,
+		"READING_SYNC_INTERVAL_SECONDS": 30,
+
 		// Which AI models do the work. See "Switching models" in README.md for
 		// other providers, per-job providers (PLAY_*, INGEST_*, COVER_*) and
 		// image models. The Admin page shows what is in force.

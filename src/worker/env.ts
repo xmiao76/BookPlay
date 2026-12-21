@@ -19,6 +19,8 @@ export interface Bindings extends JobSettings {
 	APP_NAME: string;
 	/** "open": any Google account may sign in. Otherwise (or unset): approved emails only. */
 	SIGN_IN?: string;
+	READING_IDLE_TIMEOUT_SECONDS?: number | string;
+	READING_SYNC_INTERVAL_SECONDS?: number | string;
 
 	// ---- Models (see src/worker/llm/config.ts for how these combine) ----
 	/** "openai" (default) or "anthropic": the wire protocol of the default provider. */

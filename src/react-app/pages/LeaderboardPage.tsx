@@ -8,7 +8,7 @@ import { EmptyState, Notice } from "../components/Notice";
 import { PageLoading } from "../components/Spinner";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth-context";
-import { formatNumber, signInPath } from "../lib/format";
+import { formatNumber, formatReadingTime, signInPath } from "../lib/format";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
 import { useLoad } from "../lib/useLoad";
 
@@ -41,16 +41,16 @@ function Email({ address }: { address: string }) {
 	);
 }
 
-const CELL = "px-3 py-2.5 sm:px-4";
+const CELL = "px-2 py-2.5 sm:px-4";
 
 function Board({ readers }: { readers: LeaderboardEntry[] }) {
 	return (
 		<div className="overflow-x-auto rounded-xl border border-line bg-card">
-			<table className="w-full border-collapse font-sans text-sm">
+			<table className="w-full border-collapse font-sans text-[13px] sm:text-sm">
 				<caption className="sr-only">Readers ranked by the number of books they have finished</caption>
 				<thead>
 					<tr className="border-b border-line text-[11px] font-semibold tracking-wider text-ink-faint uppercase">
-						<th scope="col" className={`${CELL} w-14 text-left font-semibold sm:w-16`}>
+						<th scope="col" className={`${CELL} w-12 text-left font-semibold sm:w-16`}>
 							Rank
 						</th>
 						<th scope="col" className={`${CELL} text-left font-semibold`}>
@@ -59,6 +59,9 @@ function Board({ readers }: { readers: LeaderboardEntry[] }) {
 						<th scope="col" className={`${CELL} text-right font-semibold`}>
 							<span className="sm:hidden">Books</span>
 							<span className="max-sm:hidden">Books completed</span>
+						</th>
+						<th scope="col" className={`${CELL} text-right font-semibold`}>
+							Reading time
 						</th>
 					</tr>
 				</thead>
@@ -79,6 +82,9 @@ function Board({ readers }: { readers: LeaderboardEntry[] }) {
 								</span>
 							</th>
 							<td className={`${CELL} text-right tabular-nums`}>{formatNumber(reader.booksCompleted)}</td>
+							<td className={`${CELL} text-right whitespace-nowrap tabular-nums`}>
+								{formatReadingTime(reader.readingSeconds)}
+							</td>
 						</tr>
 					))}
 				</tbody>
@@ -112,9 +118,9 @@ export function LeaderboardPage() {
 					Readers who have followed a story all the way to its end.
 				</p>
 				<p className="mt-3 font-sans text-sm text-ink-soft text-pretty">
-					Ranked by how many different books each reader has finished in Book arc mode. Go off script
-					stories have no ending, so they don't count. Emails are partly hidden
-					{user ? "; yours shows in full only to you." : "."}
+					Rank comes from the number of different books finished in Book arc mode. Reading time
+					estimates active time in both modes since tracking began, including unfinished stories.
+					{" "}Emails are partly hidden.{user ? " Only you see your full address." : ""}
 				</p>
 				{/* An empty board has its own invitation below. */}
 				{readers.length > 0 && !onBoard ? (

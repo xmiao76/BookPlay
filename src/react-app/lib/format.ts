@@ -36,6 +36,20 @@ export function formatNumber(value: number): string {
 	return integer.format(value);
 }
 
+export function formatSessionTime(seconds: number): string {
+	const minutes = Math.floor(seconds / 60);
+	const hours = Math.floor(minutes / 60);
+	const pad = (n: number) => String(n).padStart(2, "0");
+	return `${hours ? hours + ":" : ""}${pad(minutes % 60)}:${pad(seconds % 60)}`;
+}
+
+export function formatReadingTime(seconds: number): string {
+	if (seconds < 60) return seconds > 0 ? "<1m" : "0m";
+	const minutes = Math.floor(seconds / 60);
+	if (minutes < 60) return `${minutes}m`;
+	return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+}
+
 export function clamp01(value: number): number {
 	if (Number.isNaN(value)) return 0;
 	return Math.min(1, Math.max(0, value));

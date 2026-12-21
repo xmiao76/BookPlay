@@ -11,6 +11,7 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { AuthConfig } from "../../shared/types";
 import type { AppEnv } from "../env";
 import { ApiFault, badRequest, readJson } from "../lib/http";
+import { readingSettings } from "../lib/reading-time";
 import { base64UrlDecode, now, randomToken, sha256Base64Url } from "../lib/util";
 import { createSession, destroySession, isAdminEmail, isAllowedEmail, openSignIn, requireUser, upsertUser } from "./session";
 
@@ -59,6 +60,7 @@ authRoutes.get("/auth/config", (c) => {
 		google: !!(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET),
 		devLogin: c.env.DEV_LOGIN === "1" && isLocalhost(c.req.url),
 		openSignIn: openSignIn(c.env),
+		reading: readingSettings(c.env),
 	};
 	return c.json(config);
 });

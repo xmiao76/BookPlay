@@ -1,7 +1,7 @@
 /** Playthrough routes: start, list, read, play a turn, delete. */
 import { Hono } from "hono";
 import type { Context } from "hono";
-import type { CreatePlaythroughRequest, PlaythroughDetail, TurnRequest } from "../../shared/types";
+import type { CreatePlaythroughRequest, PlaythroughDetail, ReadingReport, TurnRequest } from "../../shared/types";
 import { requireUser } from "../auth/session";
 import {
 	getPlaythrough,
@@ -15,6 +15,7 @@ import {
 } from "../db/queries";
 import type { AppEnv } from "../env";
 import { badRequest, conflict, notFound, readJson } from "../lib/http";
+import { recordReadingTime } from "../lib/reading-time";
 import { newId, now, parseJson } from "../lib/util";
 import type { TurnCommand } from "../story/playthrough-do";
 import { normalizePointer } from "../story/state";
@@ -133,12 +134,23 @@ playthroughRoutes.get("/playthroughs/:id", async (c) => {
 	// one in flight arrives through the stream.
 	const messages = (await loadMessages(c.env, row.id)).filter((message) => !generating || message.turn <= row.turn_count);
 	const detail: PlaythroughDetail = {
+		serverTime: now(),
 		playthrough: toPlaythroughSummary(row),
 		book: toBookSummary(book),
 		messages,
 		generating,
 	};
 	return c.json(detail);
+});
+
+playthroughRoutes.post("/playthroughs/:id/reading-time", async (c) => {
+	const userId = c.var.user.id;
+	const owned = await c.env.DB.prepare("SELECT 1 FROM playthroughs WHERE id = ? AND user_id = ?")
+		.bind(c.req.param("id"), userId).first();
+	if (!owned) throw notFound("That playthrough does not exist.");
+	const report = await readJson<ReadingReport>(c.req.raw);
+	await recordReadingTime(c.env, userId, report, now());
+	return c.body(null, 204);
 });
 
 playthroughRoutes.post("/playthroughs/:id/turns", async (c) => {

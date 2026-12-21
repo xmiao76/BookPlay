@@ -169,8 +169,9 @@ export function LoginPage() {
 					{config?.openSignIn
 						? "Sign in with your Google account to start reading. Your place in every story is saved."
 						: "Access is by invitation."}{" "}
-					Stories are written by an AI narrator. Finish a book and a partly hidden version of your email
-					(like jo•••@gmail.com) appears on the public leaderboard.
+					An AI narrator writes the stories. We track active reading time in both modes.
+					After you finish a book, your total reading time, books completed and partly hidden email
+					(like jo•••@gmail.com) appear on the public leaderboard.
 				</p>
 				<Link
 					to="/"

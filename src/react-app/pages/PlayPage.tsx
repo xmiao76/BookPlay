@@ -76,6 +76,8 @@ function PlayRoom({ id, onReload }: { id: string; onReload: () => void }) {
 			<main className="flex min-w-0 flex-1 flex-col">
 				<ChatHeader
 					playthrough={playthrough}
+					serverTime={state.serverTime}
+					replyId={messages.at(-1)?.id}
 					showPanelToggle={!panelOpen}
 					onOpenPanel={() => setPanelOpen(true)}
 				/>

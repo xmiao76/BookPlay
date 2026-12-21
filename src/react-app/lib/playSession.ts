@@ -36,6 +36,8 @@ export interface TurnFailure {
 }
 
 export interface PlayState {
+	/** Fixed at initial load, even if a stream reconnects. */
+	serverTime: number;
 	phase: "loading" | "ready" | "failed";
 	loadError: ApiRequestError | null;
 	playthrough: PlaythroughSummary | null;
@@ -54,6 +56,7 @@ export interface PlayState {
 }
 
 export const initialPlayState: PlayState = {
+	serverTime: 0,
 	phase: "loading",
 	loadError: null,
 	playthrough: null,
@@ -84,6 +87,7 @@ export type PlayAction =
 function applyDetail(state: PlayState, detail: PlaythroughDetail): PlayState {
 	return {
 		...state,
+		serverTime: state.serverTime || detail.serverTime,
 		phase: "ready",
 		loadError: null,
 		playthrough: detail.playthrough,

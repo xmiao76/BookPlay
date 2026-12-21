@@ -5,16 +5,19 @@ import { Badge } from "../Badge";
 import { ButtonLink, IconButton } from "../Button";
 import { PanelIcon } from "../icons";
 import { ProgressBar } from "../ProgressBar";
+import { ReadingIndicator } from "./ReadingIndicator";
 
 interface ChatHeaderProps {
 	playthrough: PlaythroughSummary;
+	serverTime: number;
+	replyId?: string;
 	/** Show the control that reopens the book panel (desktop, panel collapsed). */
 	showPanelToggle: boolean;
 	onOpenPanel: () => void;
 }
 
 /** Who you are playing, the mode, how far through the arc you are, and the way out. */
-export function ChatHeader({ playthrough, showPanelToggle, onOpenPanel }: ChatHeaderProps) {
+export function ChatHeader({ playthrough, serverTime, replyId, showPanelToggle, onOpenPanel }: ChatHeaderProps) {
 	return (
 		<header className="border-b border-line bg-paper">
 			<div className="mx-auto flex w-full max-w-3xl items-center gap-3 px-4 py-2.5 sm:px-6">
@@ -43,10 +46,12 @@ export function ChatHeader({ playthrough, showPanelToggle, onOpenPanel }: ChatHe
 						) : null}
 					</div>
 				</div>
-				{/* You came from a playthrough, so return to the list of them. */}
-				<ButtonLink to={`/books/${playthrough.bookId}?tab=playthroughs`} size="sm">
-					Close book
-				</ButtonLink>
+				<div className="flex shrink-0 items-center gap-4 max-sm:flex-col-reverse max-sm:gap-1.5">
+					<ReadingIndicator id={playthrough.id} serverTime={serverTime} replyId={replyId} />
+					<ButtonLink to={`/books/${playthrough.bookId}?tab=playthroughs`} size="sm">
+						Close book
+					</ButtonLink>
+				</div>
 			</div>
 		</header>
 	);

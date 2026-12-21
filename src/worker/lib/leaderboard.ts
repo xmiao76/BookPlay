@@ -16,6 +16,7 @@ export interface CompletedReader {
 	email: string;
 	/** Different books finished. */
 	books: number;
+	readingSeconds: number;
 	/** When the reader finished the book that brought them to this count (epoch ms). */
 	reachedAt: number;
 }
@@ -48,6 +49,7 @@ export function rankReaders(readers: CompletedReader[], viewerId: string | null)
 			rank,
 			email: isYou ? reader.email : maskEmail(reader.email),
 			booksCompleted: reader.books,
+			readingSeconds: reader.readingSeconds,
 			isYou,
 		});
 	});

@@ -242,11 +242,15 @@ export async function listCompletedReaders(env: Bindings): Promise<CompletedRead
 		   FROM playthroughs WHERE status = 'completed'
 		   GROUP BY user_id, book_id
 		 )
-		 SELECT u.id AS user_id, u.email AS email, COUNT(*) AS books, MAX(f.finished_at) AS reached_at
+		 SELECT u.id AS user_id, u.email AS email, COUNT(*) AS books, MAX(f.finished_at) AS reached_at,
+		        COALESCE((SELECT SUM(d.active_ms) FROM reading_time_daily d WHERE d.user_id = u.id), 0) AS reading_ms
 		 FROM finished f JOIN users u ON u.id = f.user_id
 		 GROUP BY u.id, u.email`,
-	).all<{ user_id: string; email: string; books: number; reached_at: number }>();
-	return results.map((row) => ({ userId: row.user_id, email: row.email, books: row.books, reachedAt: row.reached_at }));
+	).all<{ user_id: string; email: string; books: number; reached_at: number; reading_ms: number }>();
+	return results.map((row) => ({
+		userId: row.user_id, email: row.email, books: row.books, reachedAt: row.reached_at,
+		readingSeconds: Math.floor(row.reading_ms / 1000),
+	}));
 }
 
 // ---------------------------------------------------------------- messages

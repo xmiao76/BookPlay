@@ -17,7 +17,8 @@ Thank you.
 ## Features
 
 - **The library is public.** Anyone can browse the books, their covers and characters. Signing in with Google is asked for only when someone starts or continues a story, and for the admin page.
-- **Leaderboard** (`/leaderboard`, linked from the library): readers ranked by how many different books they have finished in Book arc mode. It is public, so emails are partly hidden (`jo•••@gmail.com`) by the server; a signed-in reader sees their own row in full.
+- **Reading timer** shows **Reading** or **Paused** and the elapsed active time for the current visit to a story. It pauses when you switch away or stop interacting for two minutes by default.
+- **Leaderboard** (`/leaderboard`, linked from the library) ranks readers by how many different books they have finished in Book arc mode. It also shows total tracked reading time across both modes, including unfinished stories. The server masks email addresses (`jo•••@gmail.com`) and shows the signed-in reader their own address in full.
 
 - **Book arc** follows the book's plot. The engine tracks story beats, nudges the story on when it stalls, and answers detours in-world.
 - **Go off script** keeps the world and cast but lets the player lead.
@@ -81,6 +82,23 @@ Other commands: `npm test` (unit tests), `npm run build`, `npm run lint`.
 `npm run mock:llm` starts a local stand-in for a model provider that returns canned replies. Set `LLM_BASE_URL=http://127.0.0.1:8788` in `.dev.vars` and restart `npm run dev`. Uploads, processing, covers, streaming and saving all work; the story text is placeholder. Remove the line again to use the real model, and reprocess any book that was processed against the stand-in.
 
 The stand-in speaks every protocol the app can use, so the other adapters can be tried the same way: add `LLM_PROTOCOL=anthropic` for the Anthropic format, or `COVER_ART=image`, `IMAGE_BASE_URL=http://127.0.0.1:8788` and `IMAGE_MODEL=mock-image` for an image model.
+
+## Reading time
+
+The timer estimates attention while a story is visible and focused. It counts quiet reading, thinking, typing and waiting for the narrator until the idle deadline. A reader gesture or a new reply resets that deadline. Automatic scrolling and background replies do not extend it. Reopening a book starts a fresh session clock and keeps the saved total.
+
+Set these whole-second values in the `vars` section of `wrangler.jsonc` and redeploy. Invalid or missing settings use the defaults.
+
+| Setting | Default | Range | Purpose |
+| --- | ---: | ---: | --- |
+| `READING_IDLE_TIMEOUT_SECONDS` | 120 | 1–3600 | Pause after this much inactivity |
+| `READING_SYNC_INTERVAL_SECONDS` | 30 | 1–300 | Save active time periodically |
+
+The browser also reports starts, pauses and exits. It renews the active status by the previous idle deadline if needed. A browser crash or network interruption can lose unsaved time. Reports contain timestamps only. The Worker checks playthrough ownership and credits only time past the latest recorded instant, so overlapping tabs and retries cannot multiply the total. Late reports can undercount time.
+
+D1 stores one `reading_time_daily` row per reader per UTC day. Sum `active_ms` for cumulative time. The most recent status is active while `active_until` exceeds the current epoch time in milliseconds. No time is inferred from messages before the feature was installed. Readers can accumulate time before their first Book arc completion, which is still required to appear on the public leaderboard.
+
+For an existing installation, apply `0002_reading_time_daily.sql` with `npm run db:migrate:local` for development and `npm run db:migrate:remote` before deploying the updated Worker to production.
 
 ## Deploy to Cloudflare
 

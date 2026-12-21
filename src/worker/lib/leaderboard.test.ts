@@ -5,6 +5,7 @@ const reader = (userId: string, books: number, reachedAt: number, email = `${use
 	userId,
 	email,
 	books,
+	readingSeconds: 0,
 	reachedAt,
 });
 
@@ -56,14 +57,22 @@ describe("rankReaders", () => {
 	it("shows the full email only on the viewer's own row", () => {
 		const board = rankReaders([reader("me", 1, 5, "me.myself@gmail.com"), reader("other", 2, 1, "someone@gmail.com")], "me");
 		expect(board).toEqual([
-			{ rank: 1, email: "so•••@gmail.com", booksCompleted: 2, isYou: false },
-			{ rank: 2, email: "me.myself@gmail.com", booksCompleted: 1, isYou: true },
+			{ rank: 1, email: "so•••@gmail.com", booksCompleted: 2, readingSeconds: 0, isYou: false },
+			{ rank: 2, email: "me.myself@gmail.com", booksCompleted: 1, readingSeconds: 0, isYou: true },
 		]);
 	});
 
 	it("masks every row for a visitor", () => {
 		const board = rankReaders([reader("me", 1, 5, "me.myself@gmail.com")], null);
-		expect(board).toEqual([{ rank: 1, email: "me•••@gmail.com", booksCompleted: 1, isYou: false }]);
+		expect(board).toEqual([{ rank: 1, email: "me•••@gmail.com", booksCompleted: 1, readingSeconds: 0, isYou: false }]);
+	});
+
+	it("adds total time without changing a tie or disclosing the internal id", () => {
+		const board = rankReaders([reader("first", 2, 10), { ...reader("second", 2, 20), readingSeconds: 73_681 }], null);
+		expect(board).toEqual([
+			{ rank: 1, email: "fi•••@example.com", booksCompleted: 2, readingSeconds: 0, isYou: false },
+			{ rank: 1, email: "se•••@example.com", booksCompleted: 2, readingSeconds: 73_681, isYou: false },
+		]);
 	});
 
 	it("keeps only the top of the board", () => {

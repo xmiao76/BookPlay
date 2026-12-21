@@ -13,6 +13,7 @@ import type {
 	Persona,
 	PlaythroughDetail,
 	PlaythroughSummary,
+	ReadingReport,
 	TurnEvent,
 	TurnRequest,
 	UpdateBookRequest,
@@ -164,6 +165,16 @@ export const api = {
 		),
 	getPlaythrough: (id: string, signal?: AbortSignal) =>
 		json<PlaythroughDetail>("GET", `/api/playthroughs/${seg(id)}`, { signal }),
+	// This also runs during page exit. A statistics failure must never interrupt a story.
+	reportReading: async (id: string, report: ReadingReport) => {
+		const response = await fetch(`/api/playthroughs/${seg(id)}/reading-time`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(report),
+			keepalive: true,
+		});
+		return response.ok;
+	},
 	deletePlaythrough: (id: string) =>
 		json<{ ok: true }>("DELETE", `/api/playthroughs/${seg(id)}`),
 
