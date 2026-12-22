@@ -1,4 +1,5 @@
 import { useId, useState, type FormEvent } from "react";
+import { bookFileProblem, isEpub } from "../../../shared/bookUpload";
 import type { AdminBook } from "../../../shared/types";
 import { api, toApiError } from "../../lib/api";
 import { formatBytes } from "../../lib/format";
@@ -10,15 +11,11 @@ import { Notice } from "../Notice";
 type Source = "file" | "text";
 
 const SOURCES: ReadonlyArray<{ value: Source; label: string }> = [
-	{ value: "file", label: "Upload a .txt file" },
+	{ value: "file", label: "Upload a file" },
 	{ value: "text", label: "Paste text" },
 ];
 
-function isPlainText(file: File): boolean {
-	return file.type === "text/plain" || file.name.toLowerCase().endsWith(".txt");
-}
-
-/** Upload a .txt file or paste a book's text; the server queues it for processing. */
+/** Upload a book or paste its text for background processing. */
 export function AddBookForm({ onAdded }: { onAdded: (book: AdminBook) => void }) {
 	const fileId = useId();
 	const [source, setSource] = useState<Source>("file");
@@ -32,7 +29,8 @@ export function AddBookForm({ onAdded }: { onAdded: (book: AdminBook) => void })
 	const [error, setError] = useState<string | null>(null);
 	const [addedTitle, setAddedTitle] = useState<string | null>(null);
 
-	const fileProblem = file && !isPlainText(file) ? "Only plain-text (.txt) files can be added." : null;
+	const fileProblem = file && bookFileProblem(file);
+	const epub = source === "file" && file && isEpub(file);
 	const hasContent = source === "file" ? file !== null && !fileProblem : text.trim() !== "";
 
 	async function submit(event: FormEvent) {
@@ -71,29 +69,39 @@ export function AddBookForm({ onAdded }: { onAdded: (book: AdminBook) => void })
 				name="book-source"
 				options={SOURCES}
 				value={source}
-				onChange={setSource}
+				onChange={(value) => {
+					setSource(value);
+					setError(null);
+				}}
 			/>
 
 			{source === "file" ? (
 				<div>
 					<label htmlFor={fileId} className="mb-1.5 block font-sans text-sm font-medium text-ink">
-						Text file
+						Book file
 					</label>
 					<input
 						key={fileInputKey}
 						id={fileId}
 						type="file"
-						accept=".txt,text/plain"
-						onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+						accept=".txt,.epub,text/plain,application/epub+zip"
+						aria-describedby={fileId + "-hint"}
+						aria-invalid={!!fileProblem}
+						onChange={(event) => {
+							setFile(event.target.files?.[0] ?? null);
+							setError(null);
+							setAddedTitle(null);
+						}}
 						className="block w-full rounded-lg border border-dashed border-line-strong bg-card p-3 font-sans text-sm text-ink-soft file:mr-3 file:cursor-pointer file:rounded-md file:border file:border-solid file:border-line-strong file:bg-paper file:px-3 file:py-1.5 file:font-sans file:text-sm file:font-medium file:text-ink"
 					/>
 					{fileProblem ? (
-						<p role="alert" className="mt-1.5 font-sans text-xs text-rust">
+						<p id={fileId + "-hint"} role="alert" className="mt-1.5 font-sans text-xs text-rust">
 							{fileProblem}
 						</p>
 					) : (
-						<p className="mt-1.5 font-sans text-xs text-ink-faint">
-							{file ? `${file.name} · ${formatBytes(file.size)}` : "Plain text, UTF-8."}
+						<p id={fileId + "-hint"} className="mt-1.5 font-sans text-xs text-ink-faint">
+							{file ? formatBytes(file.size) : "Plain text (.txt) up to 8 MB or DRM-free EPUB (.epub) up to 16 MB."}
+							{epub && " · BookPlay extracts the text and creates a new cover."}
 						</p>
 					)}
 				</div>
@@ -112,13 +120,14 @@ export function AddBookForm({ onAdded }: { onAdded: (book: AdminBook) => void })
 				<TextField
 					label="Title"
 					optional
-					hint="Leave blank to detect it from the text."
+					hint={epub ? "Leave blank to use the EPUB title." : "Leave blank to detect it from the text."}
 					value={title}
 					onChange={(event) => setTitle(event.target.value)}
 				/>
 				<TextField
 					label="Author"
 					optional
+					hint={epub ? "Leave blank to use the EPUB author." : undefined}
 					value={author}
 					onChange={(event) => setAuthor(event.target.value)}
 				/>

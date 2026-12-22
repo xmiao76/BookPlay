@@ -1,9 +1,12 @@
 /** Admin routes: add and manage books, manage who may sign in, see usage. */
 import { Hono } from "hono";
+import { bookFileProblem, isEpub, MAX_TEXT_BYTES } from "../../shared/bookUpload";
 import type { AllowlistEntry, ModelCheck, ModelsReport, UpdateBookRequest, UsageReport, UsageRow } from "../../shared/types";
 import { requireAdmin } from "../auth/session";
 import { getAdminBook, listAdminBooks, STALE_STAGE_MS } from "../db/queries";
 import type { AppEnv, Bindings } from "../env";
+import { startIngest } from "../ingest/batches";
+import { extractEpub } from "../ingest/epub";
 import type { IngestParams } from "../ingest/workflow";
 import { badRequest, conflict, notFound, readJson } from "../lib/http";
 import { logUsage, textModel } from "../llm";
@@ -11,7 +14,6 @@ import { coverArtMode, describeModels, isLocalHost, resolveImageModel } from "..
 import { JOBS } from "../llm/types";
 import { newId, now, parseEmailList } from "../lib/util";
 
-const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export const adminRoutes = new Hono<AppEnv>();
@@ -48,10 +50,6 @@ function titleFromFilename(filename: string): string {
 	return base.replace(/\b\p{L}/gu, (letter) => letter.toUpperCase()) || "Untitled book";
 }
 
-async function startIngest(env: Bindings, bookId: string, attempt: number): Promise<void> {
-	await env.INGEST.create({ id: `${bookId}-${attempt}`, params: { bookId } satisfies IngestParams });
-}
-
 async function stopIngest(env: Bindings, bookId: string, attempt: number): Promise<void> {
 	try {
 		const instance = await env.INGEST.get(`${bookId}-${attempt}`);
@@ -68,25 +66,30 @@ adminRoutes.post("/books", async (c) => {
 	const form = await c.req.parseBody();
 	const file = form.file;
 	const pasted = typeof form.text === "string" ? form.text : "";
-	const titleInput = typeof form.title === "string" ? form.title.trim() : "";
-	const authorInput = typeof form.author === "string" ? form.author.trim() : "";
+	let titleInput = typeof form.title === "string" ? form.title.trim() : "";
+	let authorInput = typeof form.author === "string" ? form.author.trim() : "";
 
 	let text: string;
 	let filename = "";
-	if (file instanceof File && file.size > 0) {
-		if (file.size > MAX_UPLOAD_BYTES) throw badRequest("That file is larger than 8 MB.");
+	if (file instanceof File) {
+		const problem = bookFileProblem(file);
+		if (problem) throw badRequest(problem);
 		filename = file.name;
-		if (!/\.(txt|text|md)$/i.test(filename) && file.type && !file.type.startsWith("text/")) {
-			throw badRequest("Upload a plain-text (.txt) file.");
+		if (isEpub(file)) {
+			const epub = await extractEpub(file);
+			text = epub.text;
+			titleInput ||= epub.title;
+			authorInput ||= epub.author;
+		} else {
+			text = decodeText(await file.arrayBuffer());
 		}
-		text = decodeText(await file.arrayBuffer());
 	} else if (pasted.trim()) {
-		if (pasted.length > MAX_UPLOAD_BYTES) throw badRequest("That text is larger than 8 MB.");
+		if (pasted.length > MAX_TEXT_BYTES) throw badRequest("That text is larger than 8 MB.");
 		text = pasted;
 	} else {
-		throw badRequest("Choose a .txt file or paste the book's text.");
+		throw badRequest("Choose a .txt or .epub file, or paste the book's text.");
 	}
-	if (text.trim().split(/\s+/).length < 200 && text.trim().length < 1500) {
+	if (text.trim().length < 1500 && text.trim().split(/\s+/).length < 200) {
 		throw badRequest("That text is too short to make a playable book.");
 	}
 
@@ -100,27 +103,38 @@ adminRoutes.post("/books", async (c) => {
 		`INSERT INTO books (id, title, author, title_locked, author_locked, status, stage, progress, source_key, created_by, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, 'queued', 'Waiting to start', 0, ?, ?, ?, ?)`,
 	)
-		// A typed title or author is locked: processing fills in only what was left blank.
+		// Keep admin overrides and EPUB metadata through analysis and retries.
 		.bind(bookId, title, authorInput || null, titleInput ? 1 : 0, authorInput ? 1 : 0, sourceKey, c.var.user.id, timestamp, timestamp)
 		.run();
-	await startIngest(c.env, bookId, 0);
+	await queueIngest(c.env, bookId, 0);
 
 	return c.json({ book: await getAdminBook(c.env, bookId, c.var.user.id) });
 });
 
+async function queueIngest(env: Bindings, bookId: string, attempt: number) {
+	try {
+		await startIngest(env, bookId, attempt);
+	} catch (error) {
+		await env.DB.prepare(
+			`UPDATE books SET status = 'failed', stage = NULL, error = 'Could not start processing. Please retry.', updated_at = ?
+			 WHERE id = ? AND attempt = ? AND status = 'queued'`,
+		).bind(now(), bookId, attempt).run();
+		throw error;
+	}
+}
+
 adminRoutes.post("/books/:id/retry", async (c) => {
 	const bookId = c.req.param("id");
-	const row = await c.env.DB.prepare(`SELECT attempt FROM books WHERE id = ?`).bind(bookId).first<{ attempt: number }>();
-	if (!row) throw notFound("That book no longer exists.");
-
-	await stopIngest(c.env, bookId, row.attempt);
-	const attempt = row.attempt + 1;
-	await c.env.DB.prepare(
-		`UPDATE books SET status = 'queued', stage = 'Waiting to start', progress = 0, error = NULL, attempt = ?, updated_at = ? WHERE id = ?`,
-	)
-		.bind(attempt, now(), bookId)
-		.run();
-	await startIngest(c.env, bookId, attempt);
+	// Claim a failed run once. A second click must not stop a live batch.
+	const row = await c.env.DB.prepare(
+		`UPDATE books SET status = 'queued', stage = 'Resuming processing', error = NULL, attempt = attempt + 1, updated_at = ?
+		 WHERE id = ? AND status = 'failed' RETURNING attempt`,
+	).bind(now(), bookId).first<{ attempt: number }>();
+	if (!row) {
+		if (!(await c.env.DB.prepare("SELECT 1 FROM books WHERE id = ?").bind(bookId).first())) throw notFound("That book no longer exists.");
+		throw conflict("Only a failed book can be retried.");
+	}
+	await queueIngest(c.env, bookId, row.attempt);
 	return c.json({ book: await getAdminBook(c.env, bookId, c.var.user.id) });
 });
 

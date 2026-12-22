@@ -1,12 +1,12 @@
 # BookPlay
 
-Turn a plain-text book into a story you can play. A reader picks a book, picks a character (or brings their own persona), and plays the story turn by turn: an AI narrator sets each scene and the book's characters answer in their own voices.
+Turn an EPUB or plain-text book into a story you can play. A reader picks a book, chooses a character or brings their own persona, and plays the story turn by turn. An AI narrator sets each scene and the book's characters answer in their own voices.
 
 **Live site:** https://bookplay.xmiao76.workers.dev
 
 ## About
 
-BookPlay is inspired by the [Books](https://labs.character.ai/books) feature of Character.ai Labs. Character.ai offers only a limited number of books, so I built this application, where any English plain-text ebook can be uploaded and turned into a book you can play.
+BookPlay is inspired by the [Books](https://labs.character.ai/books) feature of Character.ai Labs. Character.ai offers only a limited number of books, so I built this application to turn English ebooks in EPUB or plain-text format into books you can play.
 
 Everyone is welcome to sign in with a Google account to read and play these books.
 
@@ -22,7 +22,7 @@ Thank you.
 
 - **Book arc** follows the book's plot. The engine tracks story beats, nudges the story on when it stalls, and answers detours in-world.
 - **Go off script** keeps the world and cast but lets the player lead.
-- Admins add books by uploading a `.txt` file; a background job turns it into parts, story beats, a cast and a cover picture.
+- Admins can upload a `.txt` or `.epub` file or paste text. A background job turns the book into parts, story beats, a cast and a cover picture.
 - The AI models are swappable: any provider that speaks the OpenAI or Anthropic chat format works (see [Switching models](#switching-models)).
 
 ## Stack
@@ -102,7 +102,7 @@ For an existing installation, apply `0002_reading_time_daily.sql` with `npm run 
 
 ## Deploy to Cloudflare
 
-Needs the Workers Paid plan (book processing uses Workflows with many AI calls per book).
+Book processing runs in batches to stay within the [Workers Free subrequest limit](https://developers.cloudflare.com/workflows/reference/limits/). Leave `limits.subrequests` unset on Free. Your model provider charges separately for AI calls.
 
 1. Sign in: `npx wrangler login`
 2. Create the database and copy the printed `database_id` into `wrangler.jsonc`:
@@ -138,6 +138,12 @@ For `"open"` to work for everyone, the Google OAuth consent screen must be publi
 Never set `DEV_LOGIN` in production; it is ignored anywhere but localhost regardless.
 
 ## How a book becomes playable
+
+In **Admin → Add a book**, choose a plain-text file (up to 8 MB) or a DRM-free EPUB 2 or 3 (up to 16 MB). EPUBs need selectable text. Image-only scans and encrypted chapters cannot be processed. Leave the title and author blank to use the EPUB metadata, or enter your own values.
+
+The Worker reads EPUB chapters in the book's reading order, skips navigation and images, and stores the extracted text in R2 as `source.txt`. The original archive stays out of storage. BookPlay generates a new cover during processing. The extracted text is limited to 8 MB, with a 16 MB limit on the combined uncompressed markup read from the book.
+
+Each workflow instance analyzes up to eight parts, four at a time. D1 stores the results before the next instance starts. If an import fails, use **Admin → Books → Retry** to resume the unfinished parts. Uploading a second copy starts a new book and repeats the model calls.
 
 1. **Clean** – strip Project Gutenberg wrappers, contents lists and hard line wraps.
 2. **Split** – chapter-aware parts of about 2,800 words.

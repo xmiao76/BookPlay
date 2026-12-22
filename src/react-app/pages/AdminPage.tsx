@@ -78,7 +78,7 @@ export function AdminPage() {
 			<div className="flex flex-col gap-12">
 				<AdminSection
 					title="Add a book"
-					description="Plain text only. Each book is split into parts and its characters are drawn out in the background, which can take a few minutes."
+					description="Upload an EPUB or text file, or paste the story below. Preparing the story and its characters takes a few minutes."
 				>
 					<AddBookForm onAdded={upsert} />
 				</AdminSection>

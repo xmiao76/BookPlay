@@ -50,7 +50,7 @@ export function isHeadingLine(line: string): boolean {
 function looksLikeTitle(paragraph: Paragraph): boolean {
 	if (paragraph.lines.length !== 1) return false;
 	const line = paragraph.lines[0];
-	return line.length <= 70 && !/[.。”"]$/.test(line) && !isHeadingLine(line);
+	return line.length <= 70 && !/[.!?。！？”"]$/.test(line) && !isHeadingLine(line);
 }
 
 function toChapters(paragraphs: Paragraph[]): Chapter[] {
@@ -63,7 +63,7 @@ function toChapters(paragraphs: Paragraph[]): Chapter[] {
 			if (current.paragraphs.length > 0 || current.title) chapters.push(current);
 			const titleParts = [...paragraph.lines];
 			// "CHAPTER I" followed by its name as a separate short paragraph.
-			if (titleParts.length === 1 && i + 1 < paragraphs.length && looksLikeTitle(paragraphs[i + 1])) {
+			if (titleParts.length === 1 && i + 2 < paragraphs.length && looksLikeTitle(paragraphs[i + 1])) {
 				titleParts.push(paragraphs[i + 1].lines[0]);
 				i++;
 			}

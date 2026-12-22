@@ -1,5 +1,5 @@
 /**
- * Background job that turns an uploaded text file into a playable book.
+ * Background job that turns the stored book text into a playable book.
  *
  *   split  ->  one analysis call per part (4 at a time)  ->  cast  ->  story bible  ->  ready  ->  cover
  *
@@ -7,10 +7,8 @@
  * take minutes and is optional: if it cannot be drawn the book keeps its
  * typeset cover. A run with `task: "cover"` only redraws the cover of a ready book.
  *
- * Workflow rules followed here: the instance only receives the book id, every
- * step writes its own output to D1 and returns something tiny (step results are
- * capped at 1 MiB), and step names are deterministic so a restart resumes
- * instead of repeating finished work.
+ * Each instance processes a bounded batch. D1 holds the text and the results,
+ * so the next instance can continue without repeating successful model calls.
  */
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 import { NonRetryableError } from "cloudflare:workflows";
@@ -20,6 +18,7 @@ import { coverArtMode, coverReasoning, resolveImageModel } from "../llm/config";
 import { generateImage } from "../llm/image";
 import { parseJson, truncate } from "../lib/util";
 import type { Beat } from "../story/types";
+import { pendingBatch, startIngest } from "./batches";
 import { asText, buildCast, cleanPartCharacters, firstAppearance, linkBeats, NameIndex, type PartCharacterNote } from "./cast";
 import { normalizeBook } from "./normalize";
 import {
@@ -39,6 +38,7 @@ import { sanitizeSvg, type SanitizedSvg } from "./svg";
 
 export interface IngestParams {
 	bookId: string;
+	attempt?: number;
 	/** "cover" redraws the cover of a book that is already playable; otherwise the whole book is processed. */
 	task?: "cover";
 }
@@ -84,7 +84,7 @@ function rethrow(error: unknown): never {
 
 export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParams> {
 	async run(event: Readonly<WorkflowEvent<IngestParams>>, step: WorkflowStep): Promise<void> {
-		const { bookId, task } = event.payload;
+		const { bookId, task, attempt = 0 } = event.payload;
 		const db = this.env.DB;
 		// Names the cover file. Taken from the run, not the clock, so a retried step overwrites its own file.
 		const stamp = event.timestamp.getTime();
@@ -105,12 +105,33 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 			return;
 		}
 
+		let activeAttempt = attempt;
 		try {
-			const { partCount } = await step.do("split", STEP, () => this.split(bookId));
+			const batch = await step.do("prepare", STEP, () => this.prepareBatch(bookId, attempt));
+			if (!batch) return; // Deleted or superseded.
 
-			for (let start = 0; start < partCount; start += MAP_CONCURRENCY) {
-				const window = Array.from({ length: Math.min(MAP_CONCURRENCY, partCount - start) }, (_, i) => start + i);
+			for (let start = 0; start < batch.indices.length; start += MAP_CONCURRENCY) {
+				const window = batch.indices.slice(start, start + MAP_CONCURRENCY);
 				await Promise.all(window.map((idx) => step.do(`part-${idx}`, STEP, () => this.analysePart(bookId, idx))));
+			}
+
+			if (batch.more) {
+				// Reserve one deterministic successor. Keep the currently cancellable
+				// instance in books.attempt, including across a replay of this step.
+				const advanced = await step.do("advance", STEP, async () => {
+					const current = await db.prepare(
+						`UPDATE books SET attempt = ?1, updated_at = ?2
+						 WHERE id = ?3 AND status = 'processing' AND attempt IN (?4, ?1)`,
+					).bind(attempt + 1, Date.now(), bookId, attempt).run();
+					return current.meta.changes > 0;
+				});
+				if (!advanced) return;
+				activeAttempt = attempt + 1;
+				await step.do("continue", STEP, async () => {
+					await startIngest(this.env, bookId, attempt + 1);
+					return { attempt: attempt + 1 };
+				});
+				return;
 			}
 
 			await step.do("cast", STEP, () => this.buildCast(bookId));
@@ -122,8 +143,9 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 			const message = truncate(raw.replace(/^(?:\w*Error:\s*)+/, ""), 500);
 			await step.do("mark-failed", async () => {
 				await db
-					.prepare(`UPDATE books SET status = 'failed', error = ?, stage = NULL, updated_at = ? WHERE id = ?`)
-					.bind(message, Date.now(), bookId)
+					.prepare(`UPDATE books SET status = 'failed', error = ?, stage = NULL, updated_at = ?
+					          WHERE id = ? AND attempt = ? AND status IN ('processing', 'queued')`)
+					.bind(message, Date.now(), bookId, activeAttempt)
 					.run();
 				return { failed: true };
 			});
@@ -143,15 +165,32 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 		}
 	}
 
-	// ------------------------------------------------------------------ split
-	private async split(bookId: string): Promise<{ partCount: number }> {
+	private async prepareBatch(bookId: string, attempt: number) {
 		const db = this.env.DB;
 		const book = await db
-			.prepare(`SELECT source_key, title_locked, author_locked FROM books WHERE id = ?`)
-			.bind(bookId)
-			.first<{ source_key: string; title_locked: number; author_locked: number }>();
-		if (!book) throw new NonRetryableError("The book no longer exists.");
-		// A title or author the admin typed is never replaced by what the file says.
+			.prepare(`SELECT source_key, title_locked, author_locked, part_count,
+			                 (SELECT COUNT(*) FROM book_parts WHERE book_id = ?1) AS stored,
+			                 (SELECT COUNT(summary) FROM book_parts WHERE book_id = ?1) AS done
+			          FROM books WHERE id = ?1 AND attempt = ?2 AND status IN ('queued', 'processing')`)
+			.bind(bookId, attempt)
+			.first<{ source_key: string; title_locked: number; author_locked: number; part_count: number; stored: number; done: number }>();
+		if (!book) return null;
+		// A split is complete only after the part count has been recorded.
+		if (book.part_count > 0 && book.stored === book.part_count) {
+			await db.prepare(
+				`UPDATE books SET status = 'processing', error = NULL, stage = ?, updated_at = ?
+				 WHERE id = ? AND attempt = ?`,
+			).bind(`Reading the book (${book.done} of ${book.part_count} parts)`, Date.now(), bookId, attempt).run();
+		} else {
+			await this.split(bookId, book);
+		}
+		return pendingBatch(db, bookId);
+	}
+
+	// ------------------------------------------------------------------ split
+	private async split(bookId: string, book: { source_key: string; title_locked: number; author_locked: number }) {
+		const db = this.env.DB;
+		// Keep both admin overrides and metadata already read from the EPUB.
 		const titleLocked = !!book.title_locked;
 		const authorLocked = !!book.author_locked;
 
@@ -161,7 +200,7 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 		const parts = splitIntoParts(normalized.paragraphs);
 		if (parts.length === 0) throw new NonRetryableError("The file contains no readable text.");
 
-		// Start clean so a retry never mixes old and new parts.
+		// A failed split may have written only a subset of the parts.
 		await db.batch([
 			db.prepare(`DELETE FROM book_parts WHERE book_id = ?`).bind(bookId),
 			db.prepare(`DELETE FROM characters WHERE book_id = ?`).bind(bookId),
@@ -198,8 +237,6 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 				bookId,
 			)
 			.run();
-
-		return { partCount: parts.length };
 	}
 
 	// ---------------------------------------------------------------- per part
@@ -207,12 +244,13 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 		const db = this.env.DB;
 		const row = await db
 			.prepare(
-				`SELECT p.title AS part_title, p.text, b.title, b.author, b.part_count
+				`SELECT p.title AS part_title, p.text, p.summary, b.title, b.author, b.part_count
 				 FROM book_parts p JOIN books b ON b.id = p.book_id WHERE p.book_id = ? AND p.idx = ?`,
 			)
 			.bind(bookId, idx)
-			.first<{ part_title: string | null; text: string; title: string; author: string | null; part_count: number }>();
+			.first<{ part_title: string | null; text: string; summary: string | null; title: string; author: string | null; part_count: number }>();
 		if (!row) throw new NonRetryableError(`Part ${idx} is missing.`);
+		if (row.summary !== null) return { beats: 0 }; // D1 write succeeded before a step retry.
 
 		const model = this.model("ingest");
 		const { data, usage } = await model.json<PartAnalysis>({
