@@ -42,6 +42,18 @@ export class LlmError extends Error {
 	}
 }
 
+/** A provider reported a length stop. Never pass the partial reply to a JSON parser. */
+export class OutputLimitError extends LlmError {
+	constructor(
+		host: string,
+		readonly model: string,
+		readonly usage: TokenUsage | undefined,
+	) {
+		super(`${host}'s reply was cut off at the token limit.`, 502);
+		this.name = "OutputLimitError";
+	}
+}
+
 export interface ChatStream {
 	/** Text fragments in generation order. */
 	text: AsyncGenerator<string, void, void>;

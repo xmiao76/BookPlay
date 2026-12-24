@@ -8,7 +8,7 @@
  */
 import { requireKey } from "./config";
 import { parseJsonReply } from "./json";
-import { type ChatOptions, type ChatStream, LlmError, type ModelConfig, type TextModel, type TokenUsage } from "./types";
+import { type ChatOptions, type ChatStream, LlmError, type ModelConfig, OutputLimitError, type TextModel, type TokenUsage } from "./types";
 
 interface RawUsage {
 	prompt_tokens?: number;
@@ -99,9 +99,11 @@ async function complete(config: ModelConfig, options: ChatOptions, mode: "json" 
 	const response = await send(config, options, mode);
 	const payload = (await response.json()) as Completion;
 	const choice = payload.choices?.[0];
+	if (choice?.finish_reason === "length") {
+		throw new OutputLimitError(config.host, config.model, payload.usage && toUsage(payload.usage));
+	}
 	const content = choice?.message?.content?.trim() ?? "";
 	if (!content) throw new LlmError(`${config.host} returned an empty reply.`, 502);
-	if (choice?.finish_reason === "length") throw new LlmError(`${config.host}'s reply was cut off at the token limit.`, 502);
 	return { content, usage: toUsage(payload.usage) };
 }
 

@@ -4,7 +4,7 @@ import { coverArtMode, coverReasoning, describeModels, resolveImageModel, resolv
 import { buildImageBody, generateImage, sniffImage } from "./image";
 import { parseJsonReply } from "./json";
 import { buildBody, createOpenAiModel, readStream } from "./openai-chat";
-import { type ChatOptions, LlmError, type ModelConfig } from "./types";
+import { type ChatOptions, LlmError, type ModelConfig, OutputLimitError } from "./types";
 
 /** What production has today: the DeepSeek names only. */
 const LEGACY = {
@@ -268,11 +268,21 @@ describe("OpenAI-format calls", () => {
 		await expect(createOpenAiModel(config()).text(options())).rejects.toMatchObject({ status: 0, retryable: true });
 	});
 
-	it("treats a cut-off or empty reply as a failure worth retrying", async () => {
-		vi.stubGlobal("fetch", async () => Response.json({ choices: [{ message: { content: '{"a":' }, finish_reason: "length" }] }));
-		await expect(createOpenAiModel(config()).json(options())).rejects.toMatchObject({ status: 502 });
+	it.each(['{"a":', "  ", '{"a":1}'])("rejects length stops before parsing %j and retains usage", async (content) => {
+		vi.stubGlobal("fetch", async () => Response.json({
+			choices: [{ message: { content }, finish_reason: "length" }],
+			usage: { prompt_tokens: 400, completion_tokens: 900 },
+		}));
+		const failed = createOpenAiModel(config()).json(options());
+		await expect(failed).rejects.toBeInstanceOf(OutputLimitError);
+		await expect(failed).rejects.toMatchObject({ status: 502, usage: { promptTokens: 400, completionTokens: 900 } });
+	});
+
+	it("distinguishes an empty reply from a length stop", async () => {
 		vi.stubGlobal("fetch", async () => Response.json({ choices: [{ message: { content: "  " } }] }));
-		await expect(createOpenAiModel(config()).text(options())).rejects.toMatchObject({ status: 502 });
+		const failed = createOpenAiModel(config()).text(options());
+		await expect(failed).rejects.toMatchObject({ status: 502 });
+		await expect(failed).rejects.not.toBeInstanceOf(OutputLimitError);
 	});
 
 	it("refuses to call a remote provider without a key", async () => {
@@ -467,7 +477,9 @@ describe("Anthropic-format calls through the SDK", () => {
 		vi.stubGlobal("fetch", async () => reply("refusal", []));
 		await expect(createAnthropicModel(deepseek).text(options())).rejects.toMatchObject({ status: 422, retryable: false });
 		vi.stubGlobal("fetch", async () => reply("max_tokens", ['{"a":']));
-		await expect(createAnthropicModel(deepseek).json(options())).rejects.toMatchObject({ status: 502, retryable: true });
+		const failed = createAnthropicModel(deepseek).json(options());
+		await expect(failed).rejects.toBeInstanceOf(OutputLimitError);
+		await expect(failed).rejects.toMatchObject({ status: 502, retryable: true, usage: { promptTokens: 312, completionTokens: 25 } });
 	});
 
 	it("maps the SDK's errors onto statuses", async () => {

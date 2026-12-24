@@ -15,7 +15,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { requireKey } from "./config";
 import { parseJsonReply } from "./json";
-import { type ChatMessage, type ChatOptions, type ChatStream, LlmError, type ModelConfig, type TextModel, type TokenUsage } from "./types";
+import { type ChatMessage, type ChatOptions, type ChatStream, LlmError, type ModelConfig, OutputLimitError, type TextModel, type TokenUsage } from "./types";
 
 const FALLBACK_BETA = "server-side-fallback-2026-07-01";
 /** Models whose declined requests Anthropic can re-run on another model inside the same call. */
@@ -139,22 +139,23 @@ function toLlmError(error: unknown, config: ModelConfig): LlmError {
 }
 
 /** A declined request will be declined again, so it is reported as a client error. */
-function checkStop(stopReason: string | null, config: ModelConfig, wholeReplyNeeded: boolean): void {
+function checkStop(stopReason: string | null, config: ModelConfig, wholeReplyUsage?: TokenUsage): void {
 	if (stopReason === "refusal") throw new LlmError(`${config.host} declined this request.`, 422);
-	if (wholeReplyNeeded && stopReason === "max_tokens") throw new LlmError(`${config.host}'s reply was cut off at the token limit.`, 502);
+	if (wholeReplyUsage && stopReason === "max_tokens") throw new OutputLimitError(config.host, config.model, wholeReplyUsage);
 }
 
 async function complete(config: ModelConfig, options: ChatOptions): Promise<{ content: string; usage: TokenUsage }> {
 	try {
 		// Streamed even for one-shot calls: long replies outlive plain request timeouts.
 		const final = await open(config, options).finalMessage();
-		checkStop(final.stop_reason, config, true);
+		const usage = toUsage(final.usage);
+		checkStop(final.stop_reason, config, usage);
 		const content = final.content
 			.map((block) => (block.type === "text" ? (block.text ?? "") : ""))
 			.join("")
 			.trim();
 		if (!content) throw new LlmError(`${config.host} returned an empty reply.`, 502);
-		return { content, usage: toUsage(final.usage) };
+		return { content, usage };
 	} catch (error) {
 		throw toLlmError(error, config);
 	}
@@ -186,7 +187,7 @@ export function createAnthropicModel(config: ModelConfig): TextModel {
 					}
 					const final = await stream.finalMessage();
 					usage = toUsage(final.usage);
-					checkStop(final.stop_reason, config, false);
+					checkStop(final.stop_reason, config);
 				} catch (error) {
 					throw toLlmError(error, config);
 				}

@@ -11,7 +11,7 @@ import { resolveModel } from "./config";
 import { createOpenAiModel } from "./openai-chat";
 import type { Job, TextModel, TokenUsage } from "./types";
 
-export { LlmError } from "./types";
+export { LlmError, OutputLimitError } from "./types";
 export type { ChatMessage, ChatOptions, ChatStream, Job, TextModel, TokenUsage } from "./types";
 
 export function textModel(env: Bindings, job: Job): TextModel {

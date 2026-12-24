@@ -126,7 +126,10 @@ export function castPrompt(input: {
 		.join("\n\n");
 	return [
 		{ role: "system", content: CAST_SYSTEM },
-		{ role: "user", content: `Book: "${input.title}"${by}.\n\n${body}\n\nReturn the JSON cast list.` },
+		{
+			role: "user",
+			content: `Book: "${input.title}"${by}.\n\n${body}\n\nReturn one JSON cast list with at most 20 distinct characters for the entire book. Combine repeated mentions into one concise profile per character. Keep each profile field to one short sentence where possible and list each alias only once.`,
+		},
 	];
 }
 

@@ -18,6 +18,7 @@ import { coverArtMode, coverReasoning, resolveImageModel } from "../llm/config";
 import { generateImage } from "../llm/image";
 import { parseJson, truncate } from "../lib/util";
 import type { Beat } from "../story/types";
+import { runAnalysis, STEP } from "./analysis";
 import { pendingBatch, startIngest } from "./batches";
 import { asText, buildCast, cleanPartCharacters, firstAppearance, linkBeats, NameIndex, type PartCharacterNote } from "./cast";
 import { normalizeBook } from "./normalize";
@@ -42,11 +43,6 @@ export interface IngestParams {
 	/** "cover" redraws the cover of a book that is already playable; otherwise the whole book is processed. */
 	task?: "cover";
 }
-
-const STEP = {
-	retries: { limit: 3, delay: "15 seconds", backoff: "exponential" },
-	timeout: "10 minutes",
-} as const;
 
 /**
  * The cover is a nicety, drawn after the book is already playable: one retry,
@@ -112,7 +108,9 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 
 			for (let start = 0; start < batch.indices.length; start += MAP_CONCURRENCY) {
 				const window = batch.indices.slice(start, start + MAP_CONCURRENCY);
-				await Promise.all(window.map((idx) => step.do(`part-${idx}`, STEP, () => this.analysePart(bookId, idx))));
+				await Promise.all(window.map((idx) =>
+					runAnalysis(step, this.env, bookId, `part-${idx}`, (limit) => this.analysePart(bookId, idx, limit)),
+				));
 			}
 
 			if (batch.more) {
@@ -134,8 +132,8 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 				return;
 			}
 
-			await step.do("cast", STEP, () => this.buildCast(bookId));
-			await step.do("bible", STEP, () => this.writeBible(bookId));
+			await runAnalysis(step, this.env, bookId, "cast", (limit) => this.buildCast(bookId, limit));
+			await runAnalysis(step, this.env, bookId, "bible", (limit) => this.writeBible(bookId, limit));
 			await step.do("finalize", STEP, () => this.finalize(bookId));
 		} catch (error) {
 			// The engine prefixes messages with the error class ("NonRetryableError: ..."); admins only need the rest.
@@ -240,7 +238,7 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 	}
 
 	// ---------------------------------------------------------------- per part
-	private async analysePart(bookId: string, idx: number): Promise<{ beats: number }> {
+	private async analysePart(bookId: string, idx: number, maxTokens: number): Promise<{ beats: number }> {
 		const db = this.env.DB;
 		const row = await db
 			.prepare(
@@ -254,7 +252,7 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 
 		const model = this.model("ingest");
 		const { data, usage } = await model.json<PartAnalysis>({
-			maxTokens: 6000,
+			maxTokens,
 			temperature: 0.2,
 			messages: partPrompt({
 				title: row.title,
@@ -293,7 +291,7 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 	}
 
 	// -------------------------------------------------------------------- cast
-	private async buildCast(bookId: string): Promise<{ characters: number; beats: number }> {
+	private async buildCast(bookId: string, maxTokens: number): Promise<{ characters: number; beats: number }> {
 		const db = this.env.DB;
 		await db
 			.prepare(`UPDATE books SET stage = 'Assembling the cast', progress = 78, updated_at = ? WHERE id = ?`)
@@ -310,7 +308,7 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 		const notes = parts.map((part) => parseJson<PartCharacterNote[]>(part.characters_json, []));
 		const model = this.model("ingest");
 		const { data, usage } = await model.json<{ characters?: RawCastEntry[] }>({
-			maxTokens: 16000,
+			maxTokens,
 			temperature: 0.2,
 			messages: castPrompt({
 				title: book.title,
@@ -363,7 +361,7 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 	}
 
 	// ------------------------------------------------------------------- bible
-	private async writeBible(bookId: string): Promise<{ ok: true }> {
+	private async writeBible(bookId: string, maxTokens: number): Promise<{ ok: true }> {
 		const db = this.env.DB;
 		await db
 			.prepare(`UPDATE books SET stage = 'Writing the story bible', progress = 88, updated_at = ? WHERE id = ?`)
@@ -391,7 +389,7 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 
 		const model = this.model("ingest");
 		const { data, usage } = await model.json<BookBible>({
-			maxTokens: 8000,
+			maxTokens,
 			temperature: 0.3,
 			messages: biblePrompt({
 				title: book.title,
