@@ -149,7 +149,10 @@ playthroughRoutes.post("/playthroughs/:id/reading-time", async (c) => {
 		.bind(c.req.param("id"), userId).first();
 	if (!owned) throw notFound("That playthrough does not exist.");
 	const report = await readJson<ReadingReport>(c.req.raw);
-	await recordReadingTime(c.env, userId, report, now());
+	const timestamp = now();
+	// The client can correct its clock even when validation rejects this interval.
+	c.header("X-BookPlay-Time", String(timestamp));
+	await recordReadingTime(c.env, userId, report, timestamp);
 	return c.body(null, 204);
 });
 

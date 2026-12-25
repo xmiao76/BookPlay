@@ -1,4 +1,5 @@
-import type { ReadingReport, ReadingSettings } from "../../shared/types";
+import type { ReadingSettings } from "../../shared/types";
+import { createReadingSync, type SendReading, type SyncStatus } from "./readingSync";
 
 export interface ReadingStatus {
 	phase: "reading" | "idle" | "away";
@@ -11,43 +12,52 @@ export function createReadingTimer(
 	settings: ReadingSettings,
 	serverTime: number,
 	display: (status: ReadingStatus) => void,
-	send: (report: ReadingReport) => Promise<boolean>,
+	send: SendReading,
+	options?: { id: string; onStatus: (status: SyncStatus) => void },
 ) {
 	const idleMs = settings.idleTimeoutSeconds * 1000;
 	const syncMs = settings.syncIntervalSeconds * 1000;
-	const offset = serverTime - Date.now();
-	const now = () => Date.now() + offset;
+	// A system clock correction must not change the length of a session.
+	// Some platforms suspend performance.now() during sleep. In that case
+	// let the idle deadline expire before accepting the next gesture.
+	let lastTick = Math.floor(performance.now());
+	let lastWall = Date.now();
+	let time = serverTime;
+	function now() {
+		const tick = Math.floor(performance.now());
+		const wall = Date.now();
+		const elapsed = tick - lastTick;
+		time += wall - lastWall - elapsed >= idleMs ? wall - lastWall : elapsed;
+		lastTick = tick;
+		lastWall = wall;
+		return time;
+	}
+	const reports = createReadingSync(syncMs, now, send, options);
 	let accumulated = 0;
 	let started: number | null = null;
 	let idleAt = 0;
 	let nextSync = 0;
-	let savedThrough = 0;
+	let reportedThrough = 0;
 	let timer: ReturnType<typeof setTimeout>;
 
-	async function report(to: number, deadline: number) {
+	function report(to: number, deadline: number) {
 		if (started === null) return;
-		// Repeat unacknowledged time on the next sync, bounded to two intervals.
-		// The server deduplicates overlapping reports across all devices.
-		const from = Math.max(started, savedThrough, to - 2 * syncMs);
-		try {
-			if (await send({ from, to, idleAt: deadline })) savedThrough = Math.max(savedThrough, to);
-		} catch {
-			// A disconnected reader can keep playing. The next sync covers a missed report.
-		}
+		reports.enqueue(Math.max(started, reportedThrough), to, deadline);
+		reportedThrough = to;
 	}
 
 	function sync(time: number) {
 		// If activity extends the last reported deadline, renew by then, even
 		// when the configured sync interval is longer than the idle timeout.
 		nextSync = Math.min(time + syncMs, idleAt);
-		void report(time, idleAt);
+		report(time, idleAt);
 	}
 
 	function pause(phase: "idle" | "away" = "away") {
 		clearTimeout(timer);
 		if (started !== null) {
 			const end = Math.max(started, Math.min(now(), idleAt));
-			void report(end, 0);
+			report(end, 0);
 			accumulated += end - started;
 			started = null;
 		}
@@ -75,5 +85,10 @@ export function createReadingTimer(
 		tick();
 	}
 
-	return { activity, pause };
+	function dispose() {
+		pause();
+		reports.dispose();
+	}
+
+	return { activity, pause, retry: reports.flush, dispose };
 }

@@ -28,7 +28,7 @@
  *   POST   /api/playthroughs  CreatePlaythroughRequest -> { playthrough: PlaythroughSummary }
  *   GET    /api/playthroughs?bookId=         -> { playthroughs: PlaythroughSummary[] }
  *   GET    /api/playthroughs/:id             -> PlaythroughDetail
- *   POST   /api/playthroughs/:id/reading-time ReadingReport -> 204
+ *   POST   /api/playthroughs/:id/reading-time ReadingReport -> 204 (X-BookPlay-Time in epoch ms)
  *   POST   /api/playthroughs/:id/turns  TurnRequest -> text/event-stream of TurnEvent
  *                                               (409 if a turn is already being written)
  *   GET    /api/playthroughs/:id/stream      -> text/event-stream of TurnEvent for the turn
@@ -89,7 +89,11 @@ export interface ReadingReport {
 	to: number;
 	/** Zero on pause. Otherwise the deadline if no more activity occurs. */
 	idleAt: number;
+	/** The time a queued interval was sent. Omitted for immediate reports. */
+	sentAt?: number;
 }
+
+export const READING_RETRY_MS = 24 * 60 * 60 * 1000;
 
 // ----------------------------------------------------------------- books
 export type BookStatus = "queued" | "processing" | "ready" | "failed";

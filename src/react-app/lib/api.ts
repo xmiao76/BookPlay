@@ -172,8 +172,10 @@ export const api = {
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify(report),
 			keepalive: true,
+			signal: AbortSignal.timeout(15_000),
 		});
-		return response.ok;
+		const time = Number(response.headers.get("X-BookPlay-Time"));
+		return { status: response.status, serverTime: Number.isSafeInteger(time) && time > 0 ? time : undefined };
 	},
 	deletePlaythrough: (id: string) =>
 		json<{ ok: true }>("DELETE", `/api/playthroughs/${seg(id)}`),

@@ -94,7 +94,11 @@ Set these whole-second values in the `vars` section of `wrangler.jsonc` and rede
 | `READING_IDLE_TIMEOUT_SECONDS` | 120 | 1–3600 | Pause after this much inactivity |
 | `READING_SYNC_INTERVAL_SECONDS` | 30 | 1–300 | Save active time periodically |
 
-The browser also reports starts, pauses and exits. It renews the active status by the previous idle deadline if needed. A browser crash or network interruption can lose unsaved time. Reports contain timestamps only. The Worker checks playthrough ownership and credits only time past the latest recorded instant, so overlapping tabs and retries cannot multiply the total. Late reports can undercount time.
+The browser also reports starts, pauses and exits. It renews the active status by the previous idle deadline if needed. A monotonic clock measures elapsed time. The Worker returns its current time on saves and interval validation errors, letting the browser correct clock drift and retry. The Worker tolerates a clock up to ten seconds ahead and caps credit at the current server time.
+
+**Retrying save…** means that the browser has queued unsaved intervals. BookPlay tries again on the next update, when the connection returns and periodically while paused. Reopening the same story in the same tab can recover queued intervals for up to 24 hours if session storage is available. **Some time unsaved** means an interval expired or failed validation after retry. Closing the tab before synchronization or reading on a different device while offline can still lose time.
+
+Reports contain timestamps only. The Worker checks playthrough ownership and credits only time past the latest recorded instant, so overlapping tabs and retries cannot multiply the total. The browser sends queued intervals in order and keeps idle gaps separate.
 
 D1 stores one `reading_time_daily` row per reader per UTC day. Sum `active_ms` for cumulative time. The most recent status is active while `active_until` exceeds the current epoch time in milliseconds. No time is inferred from messages before the feature was installed. Readers can accumulate time before their first Book arc completion, which is still required to appear on the public leaderboard.
 

@@ -1,8 +1,9 @@
-import type { ReadingReport, ReadingSettings } from "../../shared/types";
+import { READING_RETRY_MS, type ReadingReport, type ReadingSettings } from "../../shared/types";
 import type { Bindings } from "../env";
 import { badRequest } from "./http";
 
 const DAY_MS = 86_400_000;
+const CLOCK_TOLERANCE_MS = 10_000;
 
 function seconds(value: string | number | undefined, fallback: number, max: number): number {
 	const n = Number(value);
@@ -16,27 +17,31 @@ export function readingSettings(env: Pick<Bindings, "READING_IDLE_TIMEOUT_SECOND
 	};
 }
 
-/** Validate before touching D1. The client can repeat the preceding sync window after a lost report. */
+/** Validate before touching D1. Replays must be sent with a fresh clock and a bounded original interval. */
 export function readingWindows(report: ReadingReport, settings: ReadingSettings, now: number) {
-	const { from, to, idleAt } = report ?? {};
+	const { from, to, idleAt, sentAt = to } = report ?? {};
 	const sync = settings.syncIntervalSeconds * 1000;
 	if (
-		![from, to, idleAt].every(Number.isSafeInteger) ||
+		![from, to, idleAt, sentAt].every(Number.isSafeInteger) ||
 		from > to || to - from > 2 * sync ||
-		to > now || to < now - Math.max(300_000, 2 * sync) ||
+		sentAt < to || sentAt > now + CLOCK_TOLERANCE_MS || sentAt < now - Math.max(300_000, 2 * sync) ||
+		to < now - READING_RETRY_MS ||
 		(idleAt !== 0 && (idleAt <= to || idleAt - to > settings.idleTimeoutSeconds * 1000))
 	) {
 		throw badRequest("Invalid reading interval.");
 	}
 
-	// A missed pause (e.g. browser killed) cannot leave a reader active forever.
-	const activeUntil = Math.min(idleAt, to + sync + 10_000);
-	const midnight = Math.floor(to / DAY_MS) * DAY_MS;
+	// Clip a slightly fast clock before splitting days. Never put the credit
+	// watermark in the future, even on a zero-length start or a retry.
+	const end = Math.min(to, now);
+	const start = Math.min(from, end);
+	const activeUntil = Math.min(idleAt, end + sync + 10_000, end + settings.idleTimeoutSeconds * 1000);
+	const midnight = Math.floor(end / DAY_MS) * DAY_MS;
 	const windows = [];
-	if (from < midnight) {
-		windows.push({ from, to: midnight, activeUntil: 0 });
+	if (start < midnight) {
+		windows.push({ from: start, to: midnight, activeUntil: 0 });
 	}
-	windows.push({ from: Math.max(from, midnight), to, activeUntil });
+	windows.push({ from: Math.max(start, midnight), to: end, activeUntil });
 	return windows;
 }
 
