@@ -47,10 +47,10 @@ The Worker serves static assets and handles `/api/*` first, including the OAuth 
 
 The admin upload route extracts EPUB text in spine order before queuing the same workflow as plain text. Store only the source text in R2. Admin overrides take precedence over EPUB title and author metadata.
 
-Keep ingestion within the Workers Free allowance. Each Workflow instance handles up to eight missing analyses, then starts the next instance if needed. The current instance ID uses the book ID and `books.attempt`. A saved part summary marks completed analysis. Retry resumes unfinished parts.
+Keep ingestion within the Workers Free allowance. Each Workflow instance handles up to eight missing analyses and starts a successor. An instance with no missing analyses handles the cast, story bible and cover with a fresh request allowance. The current instance ID uses the book ID and `books.attempt`. A saved part summary marks completed analysis. Retry resumes unfinished parts.
 
 1. Strip Gutenberg wrappers, contents lists and hard wraps. Split at chapter boundaries where possible, targeting 2,800 words per part.
-2. Extract summaries, ordered beats, participants and character notes. Merge profiles into a cast of at most 20 and link the beats to the cast.
+2. Extract summaries, ordered beats, participants and character notes. Merge profiles into a cast of at most 20 and link the beats to the cast. Large books and truncated single cast replies use `cast-workflow.ts` and `roster.ts` to select identities and write profiles in small groups.
 3. Build the story bible with a plot summary, one-line description and style notes. A failed cover must leave the book playable with a typeset fallback.
 4. For each turn, send the bible, cast, current part's original text, recent turns and a director's note about the next beat. Stream tagged lines such as `@narrator:`, `@Dorothy:` and `@state:`. Preserve the distinction between actions in asterisks and spoken dialogue.
 

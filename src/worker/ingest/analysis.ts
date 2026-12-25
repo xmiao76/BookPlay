@@ -8,7 +8,7 @@ export const STEP = {
 	timeout: "10 minutes",
 } as const;
 
-const OUTPUT_TOKENS = { part: 6_000, cast: 32_000, bible: 16_000 };
+const OUTPUT_TOKENS = { part: 6_000, bible: 16_000 };
 
 /**
  * Persist a length stop as a small step result so replay goes straight to
@@ -18,10 +18,10 @@ export async function runAnalysis(
 	step: WorkflowStep,
 	env: Bindings,
 	bookId: string,
-	name: "cast" | "bible" | `part-${number}`,
+	name: "bible" | `part-${number}`,
 	run: (maxTokens: number) => Promise<{ beats: number } | { ok: true }>,
 ): Promise<void> {
-	const kind = name === "cast" || name === "bible" ? name : "part";
+	const kind = name === "bible" ? "bible" : "part";
 	const initial = OUTPUT_TOKENS[kind];
 	let retries: number = STEP.retries.limit;
 	for (const maxTokens of [initial, initial * 2]) {

@@ -20,7 +20,6 @@ function setup(attempt = 1) {
 
 describe("book analysis output budgets", () => {
 	it.each([
-		["cast", 32_000, 64_000],
 		["bible", 16_000, 32_000],
 		["part-287", 6_000, 12_000],
 	] as const)("extends %s only after a length stop and records usage", async (name, base, extended) => {
@@ -37,17 +36,17 @@ describe("book analysis output budgets", () => {
 		const { step, env, bind } = setup();
 		const network = new LlmError("Service unavailable", 503);
 		const run = vi.fn().mockResolvedValueOnce({ beats: 10 }).mockRejectedValueOnce(network);
-		await runAnalysis(step, env, "book", "cast", run);
-		await expect(runAnalysis(step, env, "book", "cast", run)).rejects.toBe(network);
-		expect(run.mock.calls).toEqual([[32_000], [32_000]]);
+		await runAnalysis(step, env, "book", "bible", run);
+		await expect(runAnalysis(step, env, "book", "bible", run)).rejects.toBe(network);
+		expect(run.mock.calls).toEqual([[16_000], [16_000]]);
 		expect(bind).not.toHaveBeenCalled();
 	});
 
 	it("stops a second truncation without repeating the same oversized request", async () => {
 		const { step, env, execute } = setup(3);
 		const run = vi.fn().mockRejectedValue(cutoff);
-		await expect(runAnalysis(step, env, "book", "cast", run)).rejects.toThrow(/cast: .*64000/);
-		expect(run.mock.calls).toEqual([[32_000], [64_000]]);
+		await expect(runAnalysis(step, env, "book", "bible", run)).rejects.toThrow(/bible: .*32000/);
+		expect(run.mock.calls).toEqual([[16_000], [32_000]]);
 		expect(execute.mock.calls[1][1]).toMatchObject({ retries: { limit: 0 } });
 	});
 

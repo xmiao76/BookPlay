@@ -145,7 +145,11 @@ The Worker reads EPUB chapters in the book's reading order, skips navigation and
 
 Each workflow instance analyzes up to eight parts, four at a time. D1 stores the results before the next instance starts. If an import fails, use **Admin → Books → Retry** to resume the unfinished parts. Uploading a second copy starts a new book and repeats the model calls.
 
-BookPlay requests up to 6,000 output tokens per part, 32,000 for the cast and 16,000 for the story bible. If the model reports a length cutoff, the workflow discards the incomplete reply and doubles that stage's limit once, within the existing four attempts. The usage log includes cut-off calls when the provider reports token counts. If all parts are already saved, **Retry** skips part analysis and starts with the cast.
+Once all parts are saved, a fresh workflow instance assembles the cast, writes the story bible and draws the cover. **Retry** skips part analysis when all summaries are saved. The usage log includes cut-off calls when the provider reports token counts.
+
+For large books, BookPlay ranks recurring names by how often and how prominently they appear. The model chooses up to 20 characters from a shortlist of up to 100 names, then writes profiles in groups of up to five using notes from across each character's story. A cut-off group splits into two smaller requests. Smaller books normally need just one cast call and switch to the same group process if that reply is cut off.
+
+Part analysis and the story bible start at 6,000 and 16,000 output tokens respectively. The workflow discards an incomplete reply and doubles the relevant limit once within the four attempts.
 
 1. **Clean** – strip Project Gutenberg wrappers, contents lists and hard line wraps.
 2. **Split** – chapter-aware parts of about 2,800 words.

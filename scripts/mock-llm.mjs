@@ -158,6 +158,16 @@ function turnReply(system, last) {
 function reply(system, last) {
 	if (system.includes("literary analyst")) return { kind: "part", text: JSON.stringify(partAnalysis(last)) };
 	if (system.includes("compiling the cast list")) return { kind: "cast", text: JSON.stringify(castList()) };
+	if (system.includes("Select the playable cast")) {
+		const characters = JSON.parse(last).candidates.slice(0, 20).map(({ id }) => ({ id, also: [] }));
+		return { kind: "cast", text: JSON.stringify({ characters }) };
+	}
+	if (system.includes("Write the requested character profiles")) {
+		const characters = JSON.parse(last).roles.map(({ name, id }) => ({
+			...castList().characters.find((item) => item.name === name), id,
+		}));
+		return { kind: "cast", text: JSON.stringify({ characters }) };
+	}
 	if (system.includes("story-bible header")) return { kind: "bible", text: JSON.stringify(bible()) };
 	if (system.includes("running memory")) return { kind: "memory", text: JSON.stringify({ summary: "Mock memory: the player has walked through several scenes." }) };
 	if (system.includes("book-cover illustrator")) return { kind: "cover", text: coverReply() };

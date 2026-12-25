@@ -1,18 +1,17 @@
 import type { Bindings } from "../env";
 import type { IngestParams } from "./workflow";
 
-// Workers Free allows 50 external requests per instance. On DeepSeek, eight
-// parts at four attempts each leave room for cast, bible and cover retries.
+// Each part instance can make 8 x 4 calls. The next instance with no pending
+// parts gets its own allowance for cast, story and cover.
 export const PARTS_PER_RUN = 8;
 
 export async function pendingBatch(db: D1Database, bookId: string) {
-	// Parallel completions need not form a contiguous prefix. Fetch one extra
-	// index to decide whether to hand off, without caching any text in a step.
+	// Parallel completions need not form a contiguous prefix.
 	const { results } = await db
 		.prepare("SELECT idx FROM book_parts WHERE book_id = ? AND summary IS NULL ORDER BY idx LIMIT ?")
-		.bind(bookId, PARTS_PER_RUN + 1)
+		.bind(bookId, PARTS_PER_RUN)
 		.all<{ idx: number }>();
-	return { indices: results.slice(0, PARTS_PER_RUN).map((row) => row.idx), more: results.length > PARTS_PER_RUN };
+	return { indices: results.map((row) => row.idx) };
 }
 
 /** The attempt identifies the current instance for both cancellation and retries. */

@@ -20,11 +20,11 @@ import { parseJson, truncate } from "../lib/util";
 import type { Beat } from "../story/types";
 import { runAnalysis, STEP } from "./analysis";
 import { pendingBatch, startIngest } from "./batches";
-import { asText, buildCast, cleanPartCharacters, firstAppearance, linkBeats, NameIndex, type PartCharacterNote } from "./cast";
+import { asText, type CastDraft, cleanPartCharacters, firstAppearance, linkBeats, NameIndex, type PartCharacterNote } from "./cast";
+import { generateCast } from "./cast-workflow";
 import { normalizeBook } from "./normalize";
 import {
 	biblePrompt,
-	castPrompt,
 	coverImagePrompt,
 	coverPrompt,
 	partPrompt,
@@ -32,7 +32,6 @@ import {
 	type CoverBrief,
 	type PartAnalysis,
 	type RawBeat,
-	type RawCastEntry,
 } from "./prompts";
 import { splitIntoParts } from "./split";
 import { sanitizeSvg, type SanitizedSvg } from "./svg";
@@ -113,7 +112,8 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 				));
 			}
 
-			if (batch.more) {
+			// Give cast selection, profile groups, story and cover a fresh request budget.
+			if (batch.indices.length) {
 				// Reserve one deterministic successor. Keep the currently cancellable
 				// instance in books.attempt, including across a replay of this step.
 				const advanced = await step.do("advance", STEP, async () => {
@@ -132,7 +132,8 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 				return;
 			}
 
-			await runAnalysis(step, this.env, bookId, "cast", (limit) => this.buildCast(bookId, limit));
+			const cast = await generateCast(step, this.env, bookId, this.model("ingest"));
+			await step.do("link-cast", STEP, () => this.saveCast(bookId, cast));
 			await runAnalysis(step, this.env, bookId, "bible", (limit) => this.writeBible(bookId, limit));
 			await step.do("finalize", STEP, () => this.finalize(bookId));
 		} catch (error) {
@@ -291,36 +292,14 @@ export class IngestBookWorkflow extends WorkflowEntrypoint<Bindings, IngestParam
 	}
 
 	// -------------------------------------------------------------------- cast
-	private async buildCast(bookId: string, maxTokens: number): Promise<{ characters: number; beats: number }> {
+	private async saveCast(bookId: string, cast: CastDraft[]): Promise<{ characters: number; beats: number }> {
 		const db = this.env.DB;
-		await db
-			.prepare(`UPDATE books SET stage = 'Assembling the cast', progress = 78, updated_at = ? WHERE id = ?`)
-			.bind(Date.now(), bookId)
-			.run();
-
-		const book = await db.prepare(`SELECT title, author FROM books WHERE id = ?`).bind(bookId).first<{ title: string; author: string | null }>();
-		if (!book) throw new NonRetryableError("The book no longer exists.");
 		const { results: parts } = await db
-			.prepare(`SELECT idx, title, summary, beats_json, characters_json FROM book_parts WHERE book_id = ? ORDER BY idx`)
+			.prepare(`SELECT idx, beats_json, characters_json FROM book_parts WHERE book_id = ? ORDER BY idx`)
 			.bind(bookId)
-			.all<{ idx: number; title: string | null; summary: string | null; beats_json: string | null; characters_json: string | null }>();
+			.all<{ idx: number; beats_json: string | null; characters_json: string | null }>();
 
 		const notes = parts.map((part) => parseJson<PartCharacterNote[]>(part.characters_json, []));
-		const model = this.model("ingest");
-		const { data, usage } = await model.json<{ characters?: RawCastEntry[] }>({
-			maxTokens,
-			temperature: 0.2,
-			messages: castPrompt({
-				title: book.title,
-				author: book.author,
-				parts: parts.map((part, i) => ({ title: part.title, summary: part.summary ?? "", characters: notes[i] })),
-			}),
-		}).catch(rethrow);
-		await logUsage(this.env, { kind: "ingest-cast", model: model.model, usage, bookId });
-
-		const cast = buildCast(data.characters);
-		if (cast.length === 0) throw new Error("The cast list came back empty.");
-
 		const index = new NameIndex(cast);
 		const beatsByPart: Beat[][] = parts.map((part) => linkBeats(part.idx, parseJson<RawBeat[]>(part.beats_json, []), index));
 		const noteSlugsByPart = notes.map((partNotes) =>

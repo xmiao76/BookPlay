@@ -30,13 +30,13 @@ describe("resumable book ingestion", () => {
 			const batch = await pendingBatch(d1, "book");
 			batches.push(batch.indices);
 			batch.indices.forEach((idx) => save.run(idx));
-			if (!batch.more) break;
+			if (!batch.indices.length) break;
 		}
-		expect(batches.map((batch) => batch.length)).toEqual([8, 8, 6]);
+		expect(batches.map((batch) => batch.length)).toEqual([8, 8, 6, 0]);
 		expect(batches.flat()).toEqual(Array.from({ length: 22 }, (_, i) => i + 50));
-		expect(await pendingBatch(d1, "book")).toEqual({ indices: [], more: false });
+		expect(await pendingBatch(d1, "book")).toEqual({ indices: [] });
 		db.exec("UPDATE book_parts SET summary = NULL WHERE idx IN (2, 7, 10, 11, 17, 31, 41, 70)");
-		expect(await pendingBatch(d1, "book")).toEqual({ indices: [2, 7, 10, 11, 17, 31, 41, 70], more: false });
+		expect(await pendingBatch(d1, "book")).toEqual({ indices: [2, 7, 10, 11, 17, 31, 41, 70] });
 	});
 
 	it("reuses an existing successor on replay and surfaces a real queue failure", async () => {
